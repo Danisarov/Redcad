@@ -1,0 +1,42 @@
+appId: cl.alimar.redcad
+productName: Alimar RedCAD
+copyright: Copyright © Alimar S.A. - Departamento de Redes
+
+directories:
+  output: ../release
+  buildResources: .
+
+files:
+  - main.cjs
+  - preload.cjs
+  - icon.ico
+  - package.json
+  - from: ../dist
+    to: dist
+    filter:
+      - "**/*"
+
+win:
+  icon: icon.ico
+  artifactName: "Alimar-RedCAD-${version}-${arch}.${ext}"
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Alimar RedCAD
+  installerIcon: icon.ico
+  uninstallerIcon: icon.ico
+  installerHeaderIcon: icon.ico
+  language: "3082"
+
+portable:
+  artifactName: "Alimar-RedCAD-Portable-${version}.exe"

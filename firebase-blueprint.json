@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "NetPlan": {
+      "title": "NetPlan",
+      "description": "Plano técnico de red jurelera compartido dentro del dominio laboral @alimarthno.cl",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "vessel": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "season": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "planCode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "shipmentWeightKg": {
+          "type": "number"
+        },
+        "shipmentBodyCountNote": {
+          "type": "number"
+        },
+        "shipmentDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "spareBodyNote": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "bodies": {
+          "type": "array",
+          "description": "Lista acotada de cuerpos de red (máximo 120 cuerpos)"
+        },
+        "entities": {
+          "type": "array",
+          "description": "Lista acotada de trazos y anotaciones CAD (máximo 600 trazos)"
+        },
+        "layers": {
+          "type": "array",
+          "description": "Lista acotada de capas CAD (máximo 40 capas)"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "lastEditedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lastEditedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "lastEditedByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "vessel",
+        "season",
+        "planCode",
+        "department",
+        "bodies",
+        "entities",
+        "ownerUid",
+        "ownerEmail",
+        "lastEditedByUid",
+        "lastEditedByName",
+        "lastEditedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registro inmutable de ingresos y modificaciones realizadas por usuarios @alimarthno.cl",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "userEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "login",
+            "logout",
+            "plan_create",
+            "plan_update",
+            "plan_delete",
+            "plan_import",
+            "body_edit",
+            "cad_edit",
+            "pdf_export"
+          ]
+        },
+        "planId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "planName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "userEmail",
+        "action",
+        "summary",
+        "createdAt"
+      ]
+    },
+    "WorkUserProfile": {
+      "title": "WorkUserProfile",
+      "description": "Perfil privado de usuario corporativo @alimarthno.cl",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "lastLoginAt",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/plans/{planId}": {
+      "schema": {
+        "$ref": "#/entities/NetPlan"
+      },
+      "description": "Planos compartidos de redes jureleras editables por cuentas @alimarthno.cl verificadas"
+    },
+    "/audit_logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLog"
+      },
+      "description": "Historial inmutable de ingresos y ediciones de usuarios corporativos"
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/WorkUserProfile"
+      },
+      "description": "Perfil privado de cada usuario laboral autenticado"
+    }
+  }
+}

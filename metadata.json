@@ -1,0 +1,6 @@
+{
+  "name": "Alimar RedCAD — Planos de Redes Jureleras",
+  "description": "Editor técnico CAD en modo oscuro para diseñar y editar planos de redes jureleras de Alimar S.A., con conteo automático de cuerpos y materiales, exportación a PDF y modo sin conexión.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

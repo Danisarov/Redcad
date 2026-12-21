@@ -1,0 +1,189 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isWorkUser() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('^[a-zA-Z0-9._%+\\-]+@alimarthno\\.cl$');
+    }
+
+    function isAdmin() {
+      return isWorkUser() && (
+        request.auth.token.email == 'droa@alimarthno.cl'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isWorkUser() && request.auth.uid == userId;
+    }
+
+    function isValidNetPlan(data) {
+      return data.keys().hasAll([
+          'id', 'companyDomain', 'name', 'vessel', 'season', 'planCode', 'department',
+          'bodies', 'entities', 'ownerUid', 'ownerEmail',
+          'lastEditedByUid', 'lastEditedByName', 'lastEditedByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'companyDomain', 'name', 'vessel', 'season', 'planCode', 'department',
+          'shipmentWeightKg', 'shipmentBodyCountNote', 'shipmentDate', 'spareBodyNote',
+          'bodies', 'entities', 'layers', 'blocks',
+          'ownerUid', 'ownerEmail',
+          'lastEditedByUid', 'lastEditedByName', 'lastEditedByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.companyDomain == 'alimarthno.cl'
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.vessel is string && data.vessel.size() <= 100
+        && data.season is string && data.season.size() <= 40
+        && data.planCode is string && data.planCode.size() <= 40
+        && data.department is string && data.department.size() <= 120
+        && (!('shipmentWeightKg' in data) || (data.shipmentWeightKg is number && data.shipmentWeightKg >= 0 && data.shipmentWeightKg <= 2000000))
+        && (!('shipmentBodyCountNote' in data) || (data.shipmentBodyCountNote is number && data.shipmentBodyCountNote >= 0 && data.shipmentBodyCountNote <= 500))
+        && (!('shipmentDate' in data) || (data.shipmentDate is string && data.shipmentDate.size() <= 40))
+        && (!('spareBodyNote' in data) || (data.spareBodyNote is string && data.spareBodyNote.size() <= 240))
+        && data.bodies is list && data.bodies.size() <= 120 && (data.bodies.size() == 0 || data.bodies[0] is map)
+        && data.entities is list && data.entities.size() <= 600 && (data.entities.size() == 0 || data.entities[0] is map)
+        && (!('layers' in data) || (data.layers is list && data.layers.size() <= 40 && (data.layers.size() == 0 || data.layers[0] is map)))
+        && (!('blocks' in data) || (data.blocks is list && data.blocks.size() <= 40 && (data.blocks.size() == 0 || data.blocks[0] is map)))
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() <= 160
+        && data.lastEditedByUid is string && data.lastEditedByUid.size() <= 128
+        && data.lastEditedByName is string && data.lastEditedByName.size() <= 120
+        && data.lastEditedByEmail is string && data.lastEditedByEmail.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'companyDomain', 'userId', 'userName', 'userEmail', 'action', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'companyDomain', 'userId', 'userName', 'userEmail', 'action',
+          'planId', 'planName', 'summary', 'details', 'createdAt'
+        ])
+        && data.companyDomain == 'alimarthno.cl'
+        && data.userId == request.auth.uid
+        && data.userEmail == request.auth.token.email
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.userEmail is string && data.userEmail.size() >= 5 && data.userEmail.size() <= 160
+        && data.action in [
+          'login', 'logout', 'plan_create', 'plan_update', 'plan_delete',
+          'plan_import', 'body_edit', 'cad_edit', 'pdf_export'
+        ]
+        && (!('planId' in data) || (data.planId is string && data.planId.size() <= 128))
+        && (!('planName' in data) || (data.planName is string && data.planName.size() <= 160))
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && (!('details' in data) || (data.details is string && data.details.size() <= 400))
+        && data.createdAt == request.time;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'companyDomain', 'displayName', 'email', 'lastLoginAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'companyDomain', 'displayName', 'email', 'photoUrl', 'lastLoginAt', 'createdAt'
+        ])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.companyDomain == 'alimarthno.cl'
+        && data.email == request.auth.token.email
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && data.lastLoginAt == request.time
+        && data.createdAt is timestamp;
+    }
+
+    // Shared corporate net plans
+    match /plans/{planId} {
+      allow get: if isWorkUser() && isValidId(planId);
+      allow list: if isWorkUser() && resource.data.companyDomain == 'alimarthno.cl';
+
+      allow create: if isWorkUser()
+        && isValidId(planId)
+        && isValidNetPlan(incoming())
+        && incoming().id == planId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == request.auth.token.email
+        && incoming().lastEditedByUid == request.auth.uid
+        && incoming().lastEditedByEmail == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isWorkUser()
+        && isValidId(planId)
+        && isValidNetPlan(incoming())
+        && incoming().id == existing().id
+        && incoming().companyDomain == existing().companyDomain
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastEditedByUid == request.auth.uid
+        && incoming().lastEditedByEmail == request.auth.token.email
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'vessel', 'season', 'planCode', 'department',
+          'shipmentWeightKg', 'shipmentBodyCountNote', 'shipmentDate', 'spareBodyNote',
+          'bodies', 'entities', 'layers', 'blocks',
+          'lastEditedByUid', 'lastEditedByName', 'lastEditedByEmail', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(planId) && (isAdmin() || (isWorkUser() && existing().ownerUid == request.auth.uid));
+    }
+
+    // Immutable access and modification audit trail
+    match /audit_logs/{logId} {
+      allow get: if isWorkUser() && isValidId(logId);
+      allow list: if isWorkUser() && resource.data.companyDomain == 'alimarthno.cl';
+      allow create: if isWorkUser() && isValidId(logId) && isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // Private work user profiles
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() && resource.data.companyDomain == 'alimarthno.cl';
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId) && incoming().createdAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().companyDomain == existing().companyDomain
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'lastLoginAt']);
+      allow delete: if false;
+    }
+
+    // Admins allowlist (managed only in Firebase console)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+  }
+}
