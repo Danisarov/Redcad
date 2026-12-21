@@ -1,7 +1,8 @@
 {
-  "name": "alimar-redcad-desktop",
+  "name": "redcad-desktop",
   "version": "1.0.0",
-  "description": "Empaquetador de escritorio Windows (.exe) para Alimar RedCAD",
+  "author": "Daniela I. Roa Vega",
+  "description": "Empaquetador de escritorio Windows (.exe) para RedCAD",
   "main": "main.cjs",
   "private": true,
   "scripts": {

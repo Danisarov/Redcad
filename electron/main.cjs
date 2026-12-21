@@ -116,7 +116,7 @@ async function createWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    title: 'Alimar RedCAD — Planos de Redes Jureleras',
+    title: 'RedCAD — Diseño Técnico de Redes',
     backgroundColor: '#000000',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
