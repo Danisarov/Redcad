@@ -721,10 +721,27 @@ export const VICHUQUEN_II_BODIES: NetBody[] = [
   },
 ];
 
-export const INITIAL_PLANS: NetPlan[] = [
-  {
-    id: 'plan-vichuquen-ii',
-    name: 'Red Jurelera - PAM Vichuquén II',
+export function createEmptyDrawing(name = 'Dibujo 1'): NetPlan {
+  return {
+    id: `plan-blank-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    name,
+    vessel: 'SIN ASIGNAR',
+    season: '2026 - 2027',
+    planCode: 'PLANO A',
+    department: 'DEPARTAMENTO DE REDES',
+    shipmentWeightKg: 0,
+    shipmentBodyCountNote: 0,
+    shipmentDate: new Date().toLocaleDateString('es-CL').replace(/\//g, '-'),
+    updatedAt: new Date().toISOString(),
+    bodies: [],
+    entities: [],
+  };
+}
+
+export function createVichuquenTemplate(): NetPlan {
+  return {
+    id: `plan-vichuquen-${Date.now()}`,
+    name: 'Muestra - PAM Vichuquén II',
     vessel: 'PAM VICHUQUEN II',
     season: '2024 - 2025',
     planCode: 'PLANO C',
@@ -733,8 +750,25 @@ export const INITIAL_PLANS: NetPlan[] = [
     shipmentBodyCountNote: 22,
     shipmentDate: '19-11-2024',
     spareBodyNote: 'Embarcado 20/03/2025: Cuerpo 614 (origen: 4ta. Red)',
+    updatedAt: new Date().toISOString(),
+    bodies: JSON.parse(JSON.stringify(VICHUQUEN_II_BODIES)),
+    entities: [],
+  };
+}
+
+export const INITIAL_PLANS: NetPlan[] = [
+  {
+    id: 'plan-dibujo-inicial',
+    name: 'Dibujo 1',
+    vessel: 'NUEVO PROYECTO',
+    season: '2026 - 2027',
+    planCode: 'PLANO A',
+    department: 'DEPARTAMENTO DE REDES',
+    shipmentWeightKg: 0,
+    shipmentBodyCountNote: 0,
+    shipmentDate: new Date().toLocaleDateString('es-CL').replace(/\//g, '-'),
     updatedAt: '2026-12-21T06:00:00Z',
-    bodies: VICHUQUEN_II_BODIES,
+    bodies: [],
     entities: [],
   },
 ];

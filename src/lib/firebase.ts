@@ -9,8 +9,10 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const ALLOWED_WORK_DOMAIN = 'alimarthno.cl';
-export const ADMIN_EMAIL = 'droa@alimarthno.cl';
+export const ALLOWED_WORK_DOMAIN = 'alimarthno.cl'; // shared workspace partition key
+export const BOOTSTRAP_ADMIN_EMAILS = ['danielaroavega@gmail.com', 'droa@alimarthno.cl'];
+export const ADMIN_EMAIL = 'danielaroavega@gmail.com';
+export const ADMIN_EMAILS = BOOTSTRAP_ADMIN_EMAILS;
 
 const app = initializeApp(firebaseConfig);
 
@@ -29,7 +31,6 @@ export const auth = getAuth(app);
 
 export const googleWorkProvider = new GoogleAuthProvider();
 googleWorkProvider.setCustomParameters({
-  hd: ALLOWED_WORK_DOMAIN,
   prompt: 'select_account',
 });
 
@@ -85,9 +86,13 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export function isAuthorizedWorkEmail(email: string | null | undefined): boolean {
+export function isBootstrapAdminEmail(email: string | null | undefined): boolean {
   if (!email) return false;
-  return email.trim().toLowerCase().endsWith(`@${ALLOWED_WORK_DOMAIN}`);
+  return BOOTSTRAP_ADMIN_EMAILS.includes(email.trim().toLowerCase());
+}
+
+export function isAuthorizedWorkEmail(email: string | null | undefined): boolean {
+  return isBootstrapAdminEmail(email);
 }
 
 export async function testConnection(): Promise<void> {

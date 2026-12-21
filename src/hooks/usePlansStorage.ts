@@ -175,14 +175,14 @@ export function usePlansStorage() {
         if (snap.empty) {
           if (!hasSeededCloudRef.current) {
             hasSeededCloudRef.current = true;
-            // Seed initial PAM Vichuquén II plan once for the team workspace
+            // Seed a clean blank drawing once for the team workspace
             const initial = INITIAL_PLANS[0];
             void pushPlanToCloud(initial, true);
             void recordAuditEvent({
               action: 'plan_create',
               planId: initial.id,
               planName: initial.name,
-              summary: 'Plano inicial PAM Vichuquén II cargado en la nube corporativa',
+              summary: 'Inició espacio de trabajo con dibujo limpio',
             });
           }
           return;
@@ -386,6 +386,23 @@ export function usePlansStorage() {
     [plans, activePlanId, user, recordAuditEvent]
   );
 
+  const saveNow = useCallback(() => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(plans));
+      localStorage.setItem(ACTIVE_KEY, activePlanId);
+    } catch {
+      // ignore storage errors
+    }
+    if (activePlan) {
+      setSyncStatus('Guardando...');
+      void pushPlanToCloud(activePlan, false);
+    }
+  }, [plans, activePlanId, activePlan, pushPlanToCloud]);
+
   const resetToDefault = useCallback(() => {
     const initial = INITIAL_PLANS[0];
     setPlans(INITIAL_PLANS);
@@ -397,7 +414,7 @@ export function usePlansStorage() {
       action: 'plan_update',
       planId: initial.id,
       planName: initial.name,
-      summary: 'Restauró el plano original PAM Vichuquén II',
+      summary: 'Reinició a dibujo limpio',
     });
   }, [pushPlanToCloud, recordAuditEvent]);
 
@@ -409,7 +426,7 @@ export function usePlansStorage() {
     const link = document.createElement('a');
     const safeName = plan.vessel.replace(/[^a-z0-9]+/gi, '_').toUpperCase();
     link.href = url;
-    link.download = `PLANO_${safeName}.alimar.json`;
+    link.download = `PLANO_${safeName}.redcad.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -465,6 +482,7 @@ export function usePlansStorage() {
     addPlan,
     duplicatePlan,
     deletePlan,
+    saveNow,
     resetToDefault,
     exportPlanJson,
     importPlanJson,

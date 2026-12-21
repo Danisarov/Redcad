@@ -71,7 +71,75 @@ export type CadTool =
   | 'block'
   | 'erase';
 
-export type LineStyleType = 'solid' | 'dashed' | 'dashdot' | 'dotted';
+export type LineStyleType =
+  | 'solid'
+  | 'dashed'
+  | 'longdash'
+  | 'dashdot'
+  | 'dashdotdot'
+  | 'dotted'
+  | 'hidden'
+  | 'center';
+
+export type HatchPatternType =
+  | 'diag45'
+  | 'diag135'
+  | 'cross'
+  | 'horizontal'
+  | 'vertical'
+  | 'dots'
+  | 'mesh'
+  | 'solid';
+
+export type TextDecorationMode = 'none' | 'underline' | 'overline' | 'both';
+
+export type OsnapMode =
+  | 'endpoint'
+  | 'midpoint'
+  | 'center'
+  | 'intersection'
+  | 'perpendicular'
+  | 'quadrant'
+  | 'nearest'
+  | 'grid';
+
+export interface OsnapSettings {
+  endpoint: boolean;
+  midpoint: boolean;
+  center: boolean;
+  intersection: boolean;
+  perpendicular: boolean;
+  quadrant: boolean;
+  nearest: boolean;
+  grid: boolean;
+}
+
+export const DEFAULT_OSNAP_SETTINGS: OsnapSettings = {
+  endpoint: true,
+  midpoint: true,
+  center: true,
+  intersection: true,
+  perpendicular: true,
+  quadrant: true,
+  nearest: false,
+  grid: true,
+};
+
+export const OSNAP_LABELS: Array<{
+  id: OsnapMode;
+  label: string;
+  short: string;
+  color: string;
+}> = [
+  {id: 'endpoint', label: 'Punto final (Endpoint)', short: 'Fin', color: '#22c55e'},
+  {id: 'midpoint', label: 'Punto medio (Midpoint)', short: 'Med', color: '#22c55e'},
+  {id: 'center', label: 'Centro (Center)', short: 'Cen', color: '#22c55e'},
+  {id: 'intersection', label: 'Intersección', short: 'Int', color: '#22c55e'},
+  {id: 'perpendicular', label: 'Perpendicular', short: 'Perp', color: '#22c55e'},
+  {id: 'quadrant', label: 'Cuadrante', short: 'Cuad', color: '#22c55e'},
+  {id: 'nearest', label: 'Cercano (Nearest)', short: 'Cerc', color: '#38bdf8'},
+  {id: 'grid', label: 'Rejilla (Grid)', short: 'Rej', color: '#64748b'},
+];
 
 export type CadEntityType =
   | 'line'
@@ -121,6 +189,12 @@ export interface CadEntity {
   points: Point2D[];
   text?: string;
   fontSize?: number;
+  fontFamily?: string;
+  fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  textDecoration?: TextDecorationMode;
+  hatchPattern?: HatchPatternType;
+  hatchScale?: number;
   rotation?: number; // degrees
   cornerRadius?: number; // for fillet
   blockKind?: BlockKind;
@@ -173,14 +247,46 @@ export const DEFAULT_LAYERS: CadLayer[] = [
   {id: 'Refuerzos', name: 'Refuerzos', color: '#eab308', visible: true, locked: false},
 ];
 
-export const LINE_STYLES: Array<{id: LineStyleType; label: string; dash: string}> = [
-  {id: 'solid', label: 'Continua', dash: ''},
-  {id: 'dashed', label: 'Discontinua', dash: '8 4'},
-  {id: 'dashdot', label: 'Trazo y punto', dash: '10 3 2 3'},
-  {id: 'dotted', label: 'Punteada', dash: '2 4'},
+export const LINE_STYLES: Array<{
+  id: LineStyleType;
+  label: string;
+  dash: string;
+  pdfDash: number[];
+}> = [
+  {id: 'solid', label: 'Continua', dash: '', pdfDash: []},
+  {id: 'dashed', label: 'Segmentada', dash: '8 5', pdfDash: [2.5, 1.5]},
+  {id: 'longdash', label: 'Trazos largos', dash: '14 5', pdfDash: [4.5, 1.5]},
+  {id: 'dashdot', label: 'Interlineada (trazo-punto)', dash: '10 3 2 3', pdfDash: [3.2, 1, 0.7, 1]},
+  {id: 'dashdotdot', label: 'Trazo doble punto', dash: '10 3 2 2 2 3', pdfDash: [3.2, 0.9, 0.6, 0.8, 0.6, 0.9]},
+  {id: 'dotted', label: 'Con puntos (punteada)', dash: '2 4', pdfDash: [0.6, 1.4]},
+  {id: 'hidden', label: 'Oculta fina', dash: '4 3', pdfDash: [1.3, 1]},
+  {id: 'center', label: 'Eje / Centro', dash: '18 4 3 4', pdfDash: [5.5, 1.2, 0.9, 1.2]},
 ];
 
-export const LINE_WEIGHTS = [0.5, 1, 1.5, 2, 3, 4];
+export const HATCH_PATTERNS: Array<{
+  id: HatchPatternType;
+  label: string;
+}> = [
+  {id: 'diag45', label: 'Diagonal 45°'},
+  {id: 'diag135', label: 'Diagonal −45°'},
+  {id: 'cross', label: 'Cruzado (cuadrícula)'},
+  {id: 'horizontal', label: 'Horizontal'},
+  {id: 'vertical', label: 'Vertical'},
+  {id: 'dots', label: 'Puntos'},
+  {id: 'mesh', label: 'Malla / Rombo (red)'},
+  {id: 'solid', label: 'Relleno translúcido'},
+];
+
+export const CAD_FONT_FAMILIES: Array<{id: string; label: string; css: string}> = [
+  {id: 'Plus Jakarta Sans', label: 'Sans Moderna', css: '"Plus Jakarta Sans", sans-serif'},
+  {id: 'IBM Plex Mono', label: 'Técnica Mono', css: '"IBM Plex Mono", monospace'},
+  {id: 'Arial', label: 'Arial (CAD)', css: 'Arial, Helvetica, sans-serif'},
+  {id: 'Georgia', label: 'Serif (Georgia)', css: 'Georgia, serif'},
+  {id: 'Courier New', label: 'Courier New', css: '"Courier New", monospace'},
+  {id: 'Impact', label: 'Impact (Títulos)', css: 'Impact, sans-serif'},
+];
+
+export const LINE_WEIGHTS = [0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6];
 
 export const BLOCK_CATALOG: Array<{kind: BlockKind; label: string}> = [
   {kind: 'flotador', label: 'Flotador'},
@@ -227,21 +333,68 @@ export const ERA_PALETTES: Record<ArmingPeriod, EraPalette> = {
   },
 };
 
-export const CAD_COLORS = [
-  {name: 'Cian', value: '#38bdf8'},
-  {name: 'Blanco', value: '#f1f5f9'},
-  {name: 'Verde', value: '#84cc16'},
-  {name: 'Ámbar', value: '#eab308'},
-  {name: 'Rojo', value: '#ef4444'},
-  {name: 'Naranja', value: '#f97316'},
+export interface CadColorSwatch {
+  code: string; // ACI / CAD code
+  name: string;
+  value: string; // HEX
+}
+
+export const CAD_COLORS: CadColorSwatch[] = [
+  // Primary AutoCAD ACI colors
+  {code: 'ACI 7', name: 'Blanco CAD', value: '#f1f5f9'},
+  {code: 'ACI 1', name: 'Rojo', value: '#ef4444'},
+  {code: 'ACI 2', name: 'Amarillo', value: '#eab308'},
+  {code: 'ACI 3', name: 'Verde', value: '#22c55e'},
+  {code: 'ACI 4', name: 'Cian', value: '#06b6d4'},
+  {code: 'ACI 5', name: 'Azul', value: '#3b82f6'},
+  {code: 'ACI 6', name: 'Magenta', value: '#d946ef'},
+  {code: 'ACI 30', name: 'Naranja', value: '#f97316'},
+  // Technical CAD palette
+  {code: 'ACI 141', name: 'Celeste Técnico', value: '#38bdf8'},
+  {code: 'ACI 171', name: 'Azul Marino', value: '#1d4ed8'},
+  {code: 'ACI 81', name: 'Lima Red', value: '#84cc16'},
+  {code: 'ACI 110', name: 'Esmeralda', value: '#10b981'},
+  {code: 'ACI 42', name: 'Ámbar Claro', value: '#fbbf24'},
+  {code: 'ACI 11', name: 'Salmón / Coral', value: '#fb7185'},
+  {code: 'ACI 201', name: 'Violeta', value: '#a855f7'},
+  {code: 'ACI 190', name: 'Índigo', value: '#6366f1'},
+  {code: 'ACI 9', name: 'Gris Claro', value: '#cbd5e1'},
+  {code: 'ACI 8', name: 'Gris Medio', value: '#94a3b8'},
+  {code: 'ACI 252', name: 'Gris Oscuro', value: '#64748b'},
+  {code: 'ACI 250', name: 'Grafito', value: '#334155'},
+  {code: 'ACI 24', name: 'Marrón Cabo', value: '#b45309'},
+  {code: 'ACI 124', name: 'Turquesa', value: '#14b8a6'},
+  {code: 'ACI 231', name: 'Rosa Fuerte', value: '#ec4899'},
+  {code: 'ACI 0', name: 'Negro', value: '#0f172a'},
 ];
+
+export function findColorMeta(hex: string): CadColorSwatch | undefined {
+  const norm = hex.trim().toLowerCase();
+  return CAD_COLORS.find((c) => c.value.toLowerCase() === norm);
+}
 
 export function getStrokeDash(ent: Pick<CadEntity, 'lineStyle' | 'dashed'>): string | undefined {
   if (ent.lineStyle) {
     const found = LINE_STYLES.find((s) => s.id === ent.lineStyle);
     return found?.dash || undefined;
   }
-  return ent.dashed ? '6 3' : undefined;
+  return ent.dashed ? '8 5' : undefined;
 }
+
+export const ENTITY_TYPE_LABELS: Record<CadEntityType, string> = {
+  line: 'Línea',
+  polyline: 'Polilínea',
+  circle: 'Círculo',
+  arc: 'Arco',
+  rect: 'Rectángulo',
+  polygon: 'Polígono',
+  ellipse: 'Elipse',
+  hatch: 'Achurado',
+  text: 'Texto',
+  dimension: 'Cota',
+  leader: 'Directriz',
+  table: 'Tabla',
+  block: 'Bloque',
+};
 
 export const FATHOM_TO_METERS = 1.8288;

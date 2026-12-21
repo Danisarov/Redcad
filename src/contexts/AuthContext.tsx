@@ -15,15 +15,15 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
-  ADMIN_EMAIL,
   ALLOWED_WORK_DOMAIN,
   OperationType,
   auth,
   db,
   googleWorkProvider,
   handleFirestoreError,
-  isAuthorizedWorkEmail,
+  isBootstrapAdminEmail,
 } from '../lib/firebase';
+import type {UserRole} from '../types/roles';
 
 export type AuditAction =
   | 'login'
@@ -38,10 +38,13 @@ export type AuditAction =
 
 interface AuthContextValue {
   user: User | null;
+  role: UserRole | null;
   authReady: boolean;
   authError: string | null;
   isSigningIn: boolean;
   isAdmin: boolean;
+  canEdit: boolean;
+  isViewer: boolean;
   signInWithWorkGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
   clearAuthError: () => void;
@@ -56,8 +59,28 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+async function resolveUserRole(firebaseUser: User): Promise<UserRole | null> {
+  if (!firebaseUser.email || !firebaseUser.emailVerified) return null;
+  const emailLower = firebaseUser.email.trim().toLowerCase();
+  if (isBootstrapAdminEmail(emailLower)) {
+    return 'admin';
+  }
+  try {
+    const snap = await getDoc(doc(db, 'access_grants', emailLower));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const r = data?.role;
+    if (r === 'admin' || r === 'editor' || r === 'viewer') return r;
+    return null;
+  } catch (err) {
+    console.warn('No se pudo verificar rol de usuario:', err);
+    return null;
+  }
+}
+
 export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) => {
   const [user, setUser] = useState<User | null>(null);
+  const [role, setRole] = useState<UserRole | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -71,10 +94,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
       details?: string;
     }) => {
       const current = auth.currentUser;
-      if (!current || !current.email || !isAuthorizedWorkEmail(current.email)) {
-        return;
-      }
-      if (!current.emailVerified) return;
+      if (!current || !current.email || !current.emailVerified) return;
 
       const payload: Record<string, unknown> = {
         companyDomain: ALLOWED_WORK_DOMAIN,
@@ -92,7 +112,6 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
       try {
         await addDoc(collection(db, 'audit_logs'), payload);
       } catch (error) {
-        // Don't crash UX when offline; log structured error for diagnostics
         console.warn('No se pudo sincronizar evento de auditoría (¿sin conexión?):', error);
       }
     },
@@ -100,9 +119,7 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
   );
 
   const syncUserProfile = useCallback(async (current: User) => {
-    if (!current.email || !isAuthorizedWorkEmail(current.email) || !current.emailVerified) {
-      return;
-    }
+    if (!current.email || !current.emailVerified) return;
     const userRef = doc(db, 'users', current.uid);
     try {
       const snap = await getDoc(userRef);
@@ -124,7 +141,6 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
         });
       }
     } catch (error) {
-      // Allow offline sessions to continue smoothly
       if (navigator.onLine) {
         try {
           handleFirestoreError(error, OperationType.WRITE, `users/${current.uid}`);
@@ -138,21 +154,23 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
-        const emailOk =
-          firebaseUser.emailVerified && isAuthorizedWorkEmail(firebaseUser.email);
-        if (!emailOk) {
+        const resolvedRole = await resolveUserRole(firebaseUser);
+        if (!resolvedRole) {
           setAuthError(
-            `Acceso restringido. La cuenta "${firebaseUser.email ?? 'desconocida'}" no pertenece al dominio laboral @${ALLOWED_WORK_DOMAIN} o no está verificada.`
+            `La cuenta "${firebaseUser.email ?? 'desconocida'}" aún no tiene acceso asignado. Solicita una invitación a Daniela I. Roa Vega (Administradora).`
           );
           await signOut(auth);
           setUser(null);
+          setRole(null);
           setAuthReady(true);
           return;
         }
         setUser(firebaseUser);
+        setRole(resolvedRole);
         setAuthError(null);
       } else {
         setUser(null);
+        setRole(null);
       }
       setAuthReady(true);
     });
@@ -165,19 +183,22 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
     try {
       const cred = await signInWithPopup(auth, googleWorkProvider);
       const signedUser = cred.user;
-      if (!signedUser.emailVerified || !isAuthorizedWorkEmail(signedUser.email)) {
+      const resolvedRole = await resolveUserRole(signedUser);
+      if (!resolvedRole) {
         setAuthError(
-          `Acceso denegado: "${signedUser.email ?? 'desconocida'}" no es una cuenta verificada @${ALLOWED_WORK_DOMAIN}.`
+          `Acceso no autorizado para "${signedUser.email ?? 'desconocida'}". Solicita a la administradora (Daniela I. Roa Vega) que te asigne un rol (Administrador, Editor o Lector).`
         );
         await signOut(auth);
         setUser(null);
+        setRole(null);
         return;
       }
       setUser(signedUser);
+      setRole(resolvedRole);
       await syncUserProfile(signedUser);
       await recordAuditEvent({
         action: 'login',
-        summary: 'Ingreso al sistema con cuenta laboral Google',
+        summary: `Ingreso al sistema (rol: ${resolvedRole})`,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -200,19 +221,24 @@ export const AuthProvider: React.FC<{children: React.ReactNode}> = ({children}) 
     });
     await signOut(auth);
     setUser(null);
+    setRole(null);
   }, [recordAuditEvent]);
 
-  const isAdmin =
-    !!user?.email && user.email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  const isAdmin = role === 'admin';
+  const canEdit = role === 'admin' || role === 'editor';
+  const isViewer = role === 'viewer';
 
   return (
     <AuthContext.Provider
       value={{
         user,
+        role,
         authReady,
         authError,
         isSigningIn,
         isAdmin,
+        canEdit,
+        isViewer,
         signInWithWorkGoogle,
         signOutUser,
         clearAuthError: () => setAuthError(null),

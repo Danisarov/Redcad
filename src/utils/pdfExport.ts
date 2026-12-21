@@ -1,22 +1,52 @@
 import jsPDF from 'jspdf';
-import {ERA_PALETTES, type NetPlan} from '../types/net';
+import {ERA_PALETTES, LINE_STYLES, type NetPlan} from '../types/net';
+import {
+  createDefaultPlotSettings,
+  getPaperDimensionsMm,
+  isSafeImageDataUrl,
+  type PlotColorMode,
+  type PlotSettings,
+} from '../types/plot';
 import {computePlanLayout, lerpBottomY} from './layout';
 import {calculateBillOfMaterials} from './materials';
 
-async function loadImageAsDataUrl(src: string): Promise<string | null> {
-  try {
-    const res = await fetch(src);
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(String(reader.result));
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
-  }
+interface PdfLogoImage {
+  dataUrl: string;
+  format: 'PNG' | 'JPEG';
+  aspect: number;
+}
+
+async function prepareCustomLogoForPdf(rawUrl: string | null | undefined): Promise<PdfLogoImage | null> {
+  if (!isSafeImageDataUrl(rawUrl)) return null;
+  return await new Promise<PdfLogoImage | null>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = Math.max(1, img.naturalWidth || 240);
+        const h = Math.max(1, img.naturalHeight || 120);
+        const canvas = document.createElement('canvas');
+        const maxSide = 640;
+        const ratio = Math.min(1, maxSide / Math.max(w, h));
+        canvas.width = Math.max(1, Math.round(w * ratio));
+        canvas.height = Math.max(1, Math.round(h * ratio));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve({
+          dataUrl: canvas.toDataURL('image/png'),
+          format: 'PNG',
+          aspect: w / h,
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = rawUrl;
+  });
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -26,17 +56,34 @@ function hexToRgb(hex: string): [number, number, number] {
   return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
 }
 
-export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
-  // A3 landscape (420 x 297 mm) for crisp engineering blueprints
-  const doc = new jsPDF({
-    orientation: 'landscape',
-    unit: 'mm',
-    format: 'a3',
-  });
+function applyColorMode(
+  rgb: [number, number, number],
+  mode: PlotColorMode,
+  isBackground = false
+): [number, number, number] {
+  if (mode === 'color') return rgb;
+  const lum = Math.round(0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]);
+  if (mode === 'grayscale') return [lum, lum, lum];
+  // Monochrome B/W (AutoCAD monochrome.ctb)
+  if (isBackground) return lum > 180 ? [255, 255, 255] : [230, 230, 230];
+  return lum > 220 ? [255, 255, 255] : [15, 15, 15];
+}
 
-  const pageW = 420;
-  const pageH = 297;
-  const margin = 10;
+export async function exportPlanToPDF(
+  plan: NetPlan,
+  customSettings?: PlotSettings
+): Promise<void> {
+  const settings = customSettings ?? createDefaultPlotSettings(plan);
+  const {pageW, pageH} = getPaperDimensionsMm(settings.paperSize, settings.orientation);
+  const margin = Math.max(4, Math.min(30, settings.marginMm));
+  const cm = settings.colorMode;
+  const hdrFont = settings.headerFontFamily;
+
+  const doc = new jsPDF({
+    orientation: settings.orientation,
+    unit: 'mm',
+    format: [pageW, pageH],
+  });
 
   const bom = calculateBillOfMaterials(plan);
   const layout = computePlanLayout(plan);
@@ -46,101 +93,229 @@ export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
   doc.rect(0, 0, pageW, pageH, 'F');
 
   // Outer blueprint border frame
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.4);
-  doc.rect(margin, margin, pageW - margin * 2, pageH - margin * 2);
-
-  // --- Title Header Bar ---
-  const logoData = await loadImageAsDataUrl('/alimar-logo-pdf.png');
-  if (logoData) {
-    doc.addImage(logoData, 'PNG', margin + 4, margin + 3, 28, 14.5);
+  if (settings.showBorder) {
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.4);
+    doc.rect(margin, margin, pageW - margin * 2, pageH - margin * 2);
   }
 
-  doc.setTextColor(11, 33, 82);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text('ALIMAR S.A.', margin + 18, margin + 21, {align: 'center'});
+  // --- Title Header Bar ---
+  const logoImg =
+    settings.showLogo && settings.customLogoDataUrl
+      ? await prepareCustomLogoForPdf(settings.customLogoDataUrl)
+      : null;
 
-  doc.setFontSize(13);
-  doc.text(plan.department || 'DEPARTAMENTO DE REDES', margin + 40, margin + 11.5);
+  let headerBottomY = margin;
+  if (settings.showHeader) {
+    const headerH = Math.max(
+      23,
+      (settings.headerTitleSize + settings.headerSubtitleSize) * 0.52 + 11
+    );
+    const maxLogoH = Math.min(15, headerH - 6);
+    const maxLogoW = 30;
+    let drawnLogoW = 0;
+    if (logoImg) {
+      let lw = maxLogoH * logoImg.aspect;
+      let lh = maxLogoH;
+      if (lw > maxLogoW) {
+        lw = maxLogoW;
+        lh = lw / Math.max(0.1, logoImg.aspect);
+      }
+      drawnLogoW = lw;
+      doc.addImage(
+        logoImg.dataUrl,
+        logoImg.format,
+        margin + 4,
+        margin + (headerH - lh) / 2,
+        lw,
+        lh
+      );
+    }
+    const textLeftX = logoImg ? margin + 8 + drawnLogoW : margin + 5;
 
-  doc.setFontSize(11);
-  doc.text(
-    `${plan.name.toUpperCase()}  |  ${plan.season}`,
-    margin + 40,
-    margin + 18.5
-  );
+    doc.setTextColor(...applyColorMode([11, 33, 82], cm));
+    doc.setFont(hdrFont, 'bold');
+    doc.setFontSize(settings.headerTitleSize);
+    doc.text(
+      settings.headerTitle || 'PLANO TÉCNICO CAD',
+      textLeftX,
+      margin + Math.max(8, headerH * 0.44),
+      {maxWidth: Math.max(40, pageW - margin * 2 - (settings.showMetadataBox ? 160 : 45))}
+    );
 
-  // Right metadata box inside header
-  const metaX = pageW - margin - 125;
-  doc.setDrawColor(148, 163, 184);
-  doc.setLineWidth(0.25);
-  doc.rect(metaX, margin + 3, 121, 19);
-  doc.setFillColor(241, 245, 249);
-  doc.rect(metaX, margin + 3, 121, 19, 'F');
-  doc.setDrawColor(15, 23, 42);
-  doc.rect(metaX, margin + 3, 121, 19);
+    doc.setTextColor(...applyColorMode([30, 41, 59], cm));
+    doc.setFont(hdrFont, 'normal');
+    doc.setFontSize(settings.headerSubtitleSize);
+    doc.text(
+      settings.headerSubtitle || `${plan.name.toUpperCase()}  |  ${plan.season}`,
+      textLeftX,
+      margin + Math.max(14, headerH * 0.78),
+      {maxWidth: Math.max(40, pageW - margin * 2 - (settings.showMetadataBox ? 160 : 45))}
+    );
 
-  doc.setTextColor(15, 23, 42);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.text(`Peso al embarcar: ${plan.shipmentWeightKg.toLocaleString('es-CL')} KG`, metaX + 3, margin + 8.5);
-  doc.text(`Cuerpos en plano: ${bom.totalBodies}  (Embarque ref.: ${plan.shipmentBodyCountNote})`, metaX + 3, margin + 13.5);
-  doc.text(`Fecha embarque: ${plan.shipmentDate || '-'}`, metaX + 3, margin + 18.5);
-  doc.text(`Flotadores: ${bom.totalFloats.toLocaleString('es-CL')}   |   Plomos: ${bom.totalLeads.toLocaleString('es-CL')} kg`, metaX + 64, margin + 8.5);
-  doc.text(`LTE Total: ${bom.totalLte.toLocaleString('es-CL')}`, metaX + 64, margin + 13.5);
-  doc.text(`${plan.planCode}`, metaX + 64, margin + 18.5);
+    // Right metadata box inside header (when room permits)
+    if (settings.showMetadataBox && pageW >= 240) {
+      const boxW = Math.min(121, pageW * 0.32);
+      const metaX = pageW - margin - boxW - 3;
+      doc.setFillColor(...applyColorMode([241, 245, 249], cm, true));
+      doc.rect(metaX, margin + 3, boxW, headerH - 6, 'F');
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.25);
+      doc.rect(metaX, margin + 3, boxW, headerH - 6);
 
-  // Divider line beneath header
-  const headerBottomY = margin + 25;
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.35);
-  doc.line(margin, headerBottomY, pageW - margin, headerBottomY);
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(Math.min(8, Math.max(6, boxW * 0.066)));
+      doc.text(`Cuerpos: ${bom.totalBodies}  |  Flot.: ${bom.totalFloats.toLocaleString('es-CL')}`, metaX + 3, margin + 8.5);
+      doc.text(`Plomos: ${bom.totalLeads.toLocaleString('es-CL')} kg  |  LTE: ${bom.totalLte}`, metaX + 3, margin + 13.5);
+      doc.text(
+        `Fecha: ${plan.shipmentDate || '-'}  |  Escala: ${settings.scaleMode === 'fit' ? 'Ajustada' : settings.scaleLabel}`,
+        metaX + 3,
+        margin + 18.5
+      );
+    }
 
-  // --- Map CAD blueprint world coordinates to A3 drawing zone ---
+    headerBottomY = margin + headerH;
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.35);
+    doc.line(margin, headerBottomY, pageW - margin, headerBottomY);
+  }
+
+  // --- Map CAD blueprint world coordinates to drawing zone ---
   const drawLeft = margin + 2;
-  const drawTop = headerBottomY + 4;
-  const drawW = pageW - margin * 2 - 4;
-  const drawH = pageH - margin - drawTop - 10;
+  const drawTop = headerBottomY + 3;
+  const drawW = Math.max(20, pageW - margin * 2 - 4);
+  const drawH = Math.max(20, pageH - margin - drawTop - 9);
 
-  const worldLeft = 14;
-  const worldTop = 52;
-  const worldW = Math.max(layout.canvasWidth - 65, 600);
-  const worldH = layout.canvasHeight - 65;
+  let worldLeft = 14;
+  let worldTop = 52;
+  let worldRight = Math.max(layout.canvasWidth - 51, 614);
+  let worldBottom = layout.canvasHeight - 13;
 
-  const scale = Math.min(drawW / worldW, drawH / worldH);
-  const offsetX = drawLeft + (drawW - worldW * scale) / 2 - worldLeft * scale;
-  const offsetY = drawTop + (drawH - worldH * scale) / 2 - worldTop * scale;
+  if (layout.bodies.length === 0) {
+    worldLeft = Infinity;
+    worldTop = Infinity;
+    worldRight = -Infinity;
+    worldBottom = -Infinity;
+    for (const ent of plan.entities) {
+      for (const p of ent.points) {
+        if (p.x < worldLeft) worldLeft = p.x;
+        if (p.y < worldTop) worldTop = p.y;
+        if (p.x > worldRight) worldRight = p.x;
+        if (p.y > worldBottom) worldBottom = p.y;
+      }
+    }
+    if (!Number.isFinite(worldLeft)) {
+      worldLeft = 0;
+      worldTop = 0;
+      worldRight = 600;
+      worldBottom = 350;
+    } else {
+      worldLeft -= 36;
+      worldTop -= 36;
+      worldRight += 36;
+      worldBottom += 36;
+    }
+  }
+
+  const worldW = Math.max(120, worldRight - worldLeft);
+  const worldH = Math.max(80, worldBottom - worldTop);
+
+  const fitScale = Math.min(drawW / worldW, drawH / worldH);
+  const scale =
+    settings.scaleMode === 'fit'
+      ? fitScale
+      : fitScale * (Math.max(10, Math.min(400, settings.customScalePercent)) / 100);
+
+  const offsetX = settings.centerPlot
+    ? drawLeft + (drawW - worldW * scale) / 2 - worldLeft * scale
+    : drawLeft + 2 - worldLeft * scale;
+  const offsetY = settings.centerPlot
+    ? drawTop + (drawH - worldH * scale) / 2 - worldTop * scale
+    : drawTop + 2 - worldTop * scale;
 
   const tx = (wx: number) => offsetX + wx * scale;
   const ty = (wy: number) => offsetY + wy * scale;
   const ts = (wl: number) => wl * scale;
 
-  // --- Era Legend on Left ---
-  const legX = tx(26);
-  const legW = ts(112);
-  const eras: Array<{key: '2025-2023' | '2022-2020' | 'antiguo'; y: number}> = [
-    {key: '2025-2023', y: 295},
-    {key: '2022-2020', y: 365},
-    {key: 'antiguo', y: 435},
-  ];
-  for (const e of eras) {
-    const pal = ERA_PALETTES[e.key];
-    doc.setFillColor(...pal.pdfFill);
-    doc.setDrawColor(30, 41, 59);
-    doc.setLineWidth(0.25);
-    doc.rect(legX, ty(e.y), legW, ts(48), 'FD');
-    doc.setTextColor(15, 23, 42);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(Math.max(4.5, ts(11.5)));
-    doc.text(pal.label.toUpperCase(), legX + legW / 2, ty(e.y + 28), {
-      align: 'center',
-      maxWidth: legW - 2,
-    });
+  // --- Era Legend & Net Tables (only when bodies exist) ---
+  if (layout.bodies.length > 0) {
+    const legX = tx(26);
+    const legW = ts(112);
+    const eras: Array<{key: '2025-2023' | '2022-2020' | 'antiguo'; y: number}> = [
+      {key: '2025-2023', y: 295},
+      {key: '2022-2020', y: 365},
+      {key: 'antiguo', y: 435},
+    ];
+    for (const e of eras) {
+      const pal = ERA_PALETTES[e.key];
+      doc.setFillColor(...pal.pdfFill);
+      doc.setDrawColor(30, 41, 59);
+      doc.setLineWidth(0.25);
+      doc.rect(legX, ty(e.y), legW, ts(48), 'FD');
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(Math.max(4.5, ts(11.5)));
+      doc.text(pal.label.toUpperCase(), legX + legW / 2, ty(e.y + 28), {
+        align: 'center',
+        maxWidth: legW - 2,
+      });
+    }
+
+    const labelLeftX = tx(24);
+    const topRowsLocal: Array<{label: string; h: number; header?: boolean}> = [
+      {label: 'N° Cuerpo', h: 20, header: true},
+      {label: 'Fecha Armado', h: 18, header: true},
+      {label: 'Fecha Reparación', h: 18, header: true},
+      {label: 'N° Flotadores', h: 16},
+      {label: 'Tipo Flotador', h: 16},
+      {label: 'Cabo Encorchado', h: 16},
+      {label: 'Cabo Principal', h: 18},
+      {label: 'Medida C. Princ. (Bz)', h: 16},
+      {label: 'LTE', h: 16},
+      {label: 'Embande', h: 16},
+    ];
+
+    let ry = 60;
+    for (const row of topRowsLocal) {
+      if (row.header) {
+        doc.setFillColor(11, 45, 92);
+        doc.setTextColor(255, 255, 255);
+      } else {
+        doc.setFillColor(248, 250, 252);
+        doc.setTextColor(15, 23, 42);
+      }
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.15);
+      doc.rect(labelLeftX, ty(ry), ts(216), ts(row.h), 'FD');
+      doc.setFont('helvetica', row.header ? 'bold' : 'normal');
+      doc.setFontSize(Math.max(3.8, ts(10.5)));
+      doc.text(row.label, labelLeftX + 1.5, ty(ry + row.h * 0.68));
+      ry += row.h;
+    }
+
+    let bry = layout.maxBottomY + 42;
+    const botRowsLocal = [
+      {label: 'N° Plomos (1 k)', h: 18},
+      {label: 'Cabo Principal', h: 18},
+      {label: 'Cabo Portaplomos', h: 18},
+      {label: 'Medida C. Princ. (Bz)', h: 18},
+      {label: 'Kilo/braza', h: 18},
+      {label: 'D.V', h: 18},
+    ];
+    for (const row of botRowsLocal) {
+      doc.setFillColor(248, 250, 252);
+      doc.setTextColor(15, 23, 42);
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.15);
+      doc.rect(labelLeftX, ty(bry), ts(216), ts(row.h), 'FD');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(Math.max(3.8, ts(10.5)));
+      doc.text(row.label, labelLeftX + 1.5, ty(bry + row.h * 0.68));
+      bry += row.h;
+    }
   }
 
-  // --- Left Row Headers (Top Flotadores & Bottom Plomos) ---
-  const labelLeftX = tx(24);
   const topRows: Array<{label: string; h: number; header?: boolean}> = [
     {label: 'N° Cuerpo', h: 20, header: true},
     {label: 'Fecha Armado', h: 18, header: true},
@@ -153,26 +328,6 @@ export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
     {label: 'LTE', h: 16},
     {label: 'Embande', h: 16},
   ];
-
-  let ry = 60;
-  for (const row of topRows) {
-    if (row.header) {
-      doc.setFillColor(11, 45, 92);
-      doc.setTextColor(255, 255, 255);
-    } else {
-      doc.setFillColor(248, 250, 252);
-      doc.setTextColor(15, 23, 42);
-    }
-    doc.setDrawColor(148, 163, 184);
-    doc.setLineWidth(0.15);
-    doc.rect(labelLeftX, ty(ry), ts(216), ts(row.h), 'FD');
-    doc.setFont('helvetica', row.header ? 'bold' : 'normal');
-    doc.setFontSize(Math.max(3.8, ts(10.5)));
-    doc.text(row.label, labelLeftX + 1.5, ty(ry + row.h * 0.68));
-    ry += row.h;
-  }
-
-  // Bottom row labels
   const botStartY = layout.maxBottomY + 42;
   const botRows = [
     {label: 'N° Plomos (1 k)', h: 18},
@@ -182,18 +337,6 @@ export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
     {label: 'Kilo/braza', h: 18},
     {label: 'D.V', h: 18},
   ];
-  let bry = botStartY;
-  for (const row of botRows) {
-    doc.setFillColor(248, 250, 252);
-    doc.setTextColor(15, 23, 42);
-    doc.setDrawColor(148, 163, 184);
-    doc.setLineWidth(0.15);
-    doc.rect(labelLeftX, ty(bry), ts(216), ts(row.h), 'FD');
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(Math.max(3.8, ts(10.5)));
-    doc.text(row.label, labelLeftX + 1.5, ty(bry + row.h * 0.68));
-    bry += row.h;
-  }
 
   // --- Draw each Cuerpo column & trapezoidal net section ---
   for (const cb of layout.bodies) {
@@ -244,8 +387,8 @@ export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
     });
 
     // Main trapezoidal body polygon
-    doc.setFillColor(...pal.pdfFill);
-    doc.setDrawColor(...pal.pdfStroke);
+    doc.setFillColor(...applyColorMode(pal.pdfFill, cm, true));
+    doc.setDrawColor(...applyColorMode(pal.pdfStroke, cm));
     doc.setLineWidth(0.28);
     doc.lines(
       [
@@ -455,10 +598,14 @@ export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
 
   // --- Draw User CAD Entities (Full AutoCAD Toolset) ---
   for (const ent of plan.entities) {
-    const [r, g, b] = hexToRgb(ent.color);
+    const rawRgb = hexToRgb(ent.color);
+    const [r, g, b] = applyColorMode(rawRgb, cm);
     doc.setDrawColor(r, g, b);
     doc.setTextColor(r, g, b);
+    doc.setFillColor(r, g, b);
     doc.setLineWidth(Math.max(0.25, ent.strokeWidth * scale * 0.7));
+    const lsMeta = LINE_STYLES.find((s) => s.id === (ent.lineStyle ?? 'solid'));
+    doc.setLineDashPattern(lsMeta?.pdfDash ?? [], 0);
 
     if (ent.type === 'line' && ent.points.length >= 2) {
       doc.line(
@@ -483,13 +630,41 @@ export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
       const h = Math.abs(ent.points[1].y - ent.points[0].y);
       doc.rect(tx(x1), ty(y1), ts(w), ts(h), 'S');
       if (ent.type === 'hatch') {
+        const pat = ent.hatchPattern ?? 'diag45';
         const step = 12;
-        for (let d = 0; d < w + h; d += step) {
-          const sx = x1 + Math.min(d, w);
-          const sy = y1 + Math.max(0, d - w);
-          const ex = x1 + Math.max(0, d - h);
-          const ey = y1 + Math.min(d, h);
-          doc.line(tx(sx), ty(sy), tx(ex), ty(ey));
+        doc.setLineDashPattern([], 0);
+        if (pat === 'diag45' || pat === 'mesh') {
+          for (let d = 0; d < w + h; d += step) {
+            doc.line(tx(x1 + Math.min(d, w)), ty(y1 + Math.max(0, d - w)), tx(x1 + Math.max(0, d - h)), ty(y1 + Math.min(d, h)));
+          }
+        }
+        if (pat === 'diag135' || pat === 'mesh') {
+          for (let d = 0; d < w + h; d += step) {
+            doc.line(tx(x1 + Math.max(0, w - d)), ty(y1 + Math.max(0, d - w)), tx(x1 + Math.min(w, w - (d - h))), ty(y1 + Math.min(d, h)));
+          }
+        }
+        if (pat === 'horizontal' || pat === 'cross') {
+          for (let dy = step; dy < h; dy += step) {
+            doc.line(tx(x1), ty(y1 + dy), tx(x1 + w), ty(y1 + dy));
+          }
+        }
+        if (pat === 'vertical' || pat === 'cross') {
+          for (let dx = step; dx < w; dx += step) {
+            doc.line(tx(x1 + dx), ty(y1), tx(x1 + dx), ty(y1 + h));
+          }
+        }
+        if (pat === 'dots') {
+          for (let dx = 8; dx < w; dx += 12) {
+            for (let dy = 8; dy < h; dy += 12) {
+              doc.circle(tx(x1 + dx), ty(y1 + dy), 0.35, 'F');
+            }
+          }
+        }
+        if (pat === 'solid') {
+          doc.saveGraphicsState();
+          doc.setGState(new (doc as unknown as {GState: new (opts: {opacity: number}) => unknown}).GState({opacity: 0.22}));
+          doc.rect(tx(x1), ty(y1), ts(w), ts(h), 'F');
+          doc.restoreGraphicsState();
         }
       }
     } else if (ent.type === 'circle' && ent.points.length >= 2) {
@@ -554,9 +729,29 @@ export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
       doc.setFontSize(Math.max(3.5, ts(7)));
       doc.text((ent.blockKind ?? 'BLK').toUpperCase(), tx(p.x), ty(p.y + 16), {align: 'center'});
     } else if (ent.type === 'text' && ent.points.length >= 1 && ent.text) {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(Math.max(5, ts(ent.fontSize ?? 14)));
-      doc.text(ent.text, tx(ent.points[0].x), ty(ent.points[0].y));
+      const isMono = ent.fontFamily === 'IBM Plex Mono' || ent.fontFamily === 'Courier New';
+      const isSerif = ent.fontFamily === 'Georgia';
+      const family = isMono ? 'courier' : isSerif ? 'times' : 'helvetica';
+      const bold = (ent.fontWeight ?? 'bold') === 'bold';
+      const italic = ent.fontStyle === 'italic';
+      const style = bold && italic ? 'bolditalic' : bold ? 'bold' : italic ? 'italic' : 'normal';
+      const fs = Math.max(5, ts(ent.fontSize ?? 14));
+      doc.setFont(family, style);
+      doc.setFontSize(fs);
+      const px = tx(ent.points[0].x);
+      const py = ty(ent.points[0].y);
+      doc.text(ent.text, px, py);
+      const dec = ent.textDecoration ?? 'none';
+      if (dec !== 'none') {
+        doc.setLineDashPattern([], 0);
+        const tw = doc.getTextWidth(ent.text);
+        if (dec === 'underline' || dec === 'both') {
+          doc.line(px, py + fs * 0.1, px + tw, py + fs * 0.1);
+        }
+        if (dec === 'overline' || dec === 'both') {
+          doc.line(px, py - fs * 0.34, px + tw, py - fs * 0.34);
+        }
+      }
     } else if (ent.type === 'dimension' && ent.points.length >= 2) {
       const p1 = ent.points[0];
       const p2 = ent.points[1];
@@ -569,40 +764,59 @@ export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
       });
     }
   }
+  doc.setLineDashPattern([], 0);
 
   // Footer note on Page 1
   doc.setTextColor(71, 85, 105);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.2);
   doc.text(
-    `Generado con Alimar RedCAD  ·  ${new Date().toLocaleDateString('es-CL')}  ·  ${plan.spareBodyNote ?? ''}`,
+    `Generado con RedCAD  ·  ${new Date().toLocaleDateString('es-CL')}  ·  ${settings.paperSize.toUpperCase()} (${settings.orientation === 'landscape' ? 'Horizontal' : 'Vertical'})  ·  Escala: ${settings.scaleMode === 'fit' ? 'Ajustada' : settings.scaleLabel}`,
     margin + 3,
     pageH - margin - 2.5
   );
-  doc.text('Página 1 de 2 — Plano Técnico', pageW - margin - 3, pageH - margin - 2.5, {
-    align: 'right',
-  });
+  doc.text(
+    settings.includeBomPage ? 'Página 1 de 2 — Plano Técnico' : 'Página 1 de 1 — Plano Técnico',
+    pageW - margin - 3,
+    pageH - margin - 2.5,
+    {align: 'right'}
+  );
+
+  if (!settings.includeBomPage) {
+    const safeName = (plan.vessel || plan.name).replace(/[^a-z0-9]+/gi, '_').toUpperCase();
+    doc.save(`PLANO_${safeName}.pdf`);
+    return;
+  }
 
   // =========================================================================
   // PAGE 2: BILL OF MATERIALS (CUADRO DE CUERPOS Y MATERIALES)
   // =========================================================================
-  doc.addPage('a3', 'landscape');
+  doc.addPage([pageW, pageH], settings.orientation);
   doc.setFillColor(255, 255, 255);
   doc.rect(0, 0, pageW, pageH, 'F');
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.4);
   doc.rect(margin, margin, pageW - margin * 2, pageH - margin * 2);
 
-  if (logoData) {
-    doc.addImage(logoData, 'PNG', margin + 4, margin + 3, 24, 12.5);
+  let p2TextX = margin + 6;
+  if (logoImg) {
+    const maxH = 12.5;
+    let lw = maxH * logoImg.aspect;
+    let lh = maxH;
+    if (lw > 26) {
+      lw = 26;
+      lh = lw / Math.max(0.1, logoImg.aspect);
+    }
+    doc.addImage(logoImg.dataUrl, logoImg.format, margin + 4, margin + (20 - lh) / 2, lw, lh);
+    p2TextX = margin + 8 + lw;
   }
   doc.setTextColor(11, 33, 82);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
-  doc.text('CUADRO DE CUERPOS Y MATERIALES', margin + 34, margin + 10);
+  doc.text('CUADRO DE CUERPOS Y MATERIALES', p2TextX, margin + 10);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
-  doc.text(`${plan.name}  ·  ${plan.vessel}  ·  ${plan.season}`, margin + 34, margin + 16);
+  doc.text(`${plan.name}  ·  ${plan.vessel}  ·  ${plan.season}`, p2TextX, margin + 16);
   doc.line(margin, margin + 20, pageW - margin, margin + 20);
 
   // Summary strip cards
@@ -635,21 +849,22 @@ export async function exportPlanToPDF(plan: NetPlan): Promise<void> {
     doc.text(st.value, cx + 3.5, margin + 36.5);
   });
 
-  // Materials Table
+  // Materials Table (scales proportionally to selected paper width)
   let tableY = margin + 47;
-  const cols = [
-    {label: 'Categoría', x: margin + 6, w: 48},
-    {label: 'Subtipo', x: margin + 54, w: 58},
-    {label: 'Especificación Material', x: margin + 112, w: 148},
-    {label: 'Cantidad', x: margin + 260, w: 36},
-    {label: 'Unidad', x: margin + 296, w: 32},
-    {label: 'Equivalencia', x: margin + 328, w: 36},
-    {label: 'Cuerpos', x: margin + 364, w: 30},
-  ];
+  const tblW = pageW - margin * 2 - 12;
+  const colRatios = [0.12, 0.14, 0.37, 0.09, 0.08, 0.11, 0.09];
+  const colLabels = ['Categoría', 'Subtipo', 'Especificación Material', 'Cantidad', 'Unidad', 'Equivalencia', 'Cuerpos'];
+  let runX = margin + 6;
+  const cols = colLabels.map((label, i) => {
+    const w = tblW * colRatios[i];
+    const col = {label, x: runX, w};
+    runX += w;
+    return col;
+  });
 
-  doc.setFillColor(11, 45, 92);
-  doc.rect(margin + 6, tableY, pageW - margin * 2 - 12, 8, 'F');
-  doc.setTextColor(255, 255, 255);
+  doc.setFillColor(...applyColorMode([11, 45, 92], cm, true));
+  doc.rect(margin + 6, tableY, tblW, 8, 'F');
+  doc.setTextColor(cm === 'monochrome' ? 15 : 255, cm === 'monochrome' ? 15 : 255, cm === 'monochrome' ? 15 : 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   for (const c of cols) {

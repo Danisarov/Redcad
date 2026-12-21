@@ -1,7 +1,6 @@
 import React from 'react';
-import {AlertCircle, Loader2, Lock, ShieldCheck} from 'lucide-react';
+import {AlertCircle, DraftingCompass, Loader2, Lock, ShieldCheck} from 'lucide-react';
 import {useAuth} from '../contexts/AuthContext';
-import {ALLOWED_WORK_DOMAIN} from '../lib/firebase';
 
 export const LoginScreen: React.FC = () => {
   const {signInWithWorkGoogle, isSigningIn, authError} = useAuth();
@@ -30,18 +29,15 @@ export const LoginScreen: React.FC = () => {
 
       <div className="relative z-10 w-full max-w-md bg-[#070a0f] border border-[#1f2835] rounded-lg p-8 space-y-6">
         <div className="flex flex-col items-center text-center space-y-3">
-          <img
-            src="/alimar-logo-dark.png"
-            alt="Alimar S.A."
-            referrerPolicy="no-referrer"
-            className="h-14 w-auto object-contain mix-blend-screen"
-          />
+          <div className="w-14 h-14 rounded-xl bg-sky-500/15 border border-sky-400/40 flex items-center justify-center">
+            <DraftingCompass className="w-8 h-8 text-sky-400" />
+          </div>
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-white">
-              Alimar RedCAD
+              RedCAD
             </h1>
             <p className="text-xs text-neutral-400 mt-1">
-              Departamento de Redes · Planos de Redes Jureleras
+              Editor Técnico CAD · Planos y Ploteo Vectorial
             </p>
           </div>
         </div>
@@ -50,15 +46,16 @@ export const LoginScreen: React.FC = () => {
           <div className="flex items-start gap-2.5">
             <Lock className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
             <span>
-              Acceso exclusivo para cuentas corporativas verificadas{' '}
-              <span className="font-mono text-sky-300">@{ALLOWED_WORK_DOMAIN}</span>.
+              Acceso controlado mediante cuentas de Google autorizadas con rol asignado (
+              <strong className="text-sky-300">Administrador</strong>,{' '}
+              <strong className="text-emerald-300">Editor</strong> o{' '}
+              <strong className="text-amber-300">Lector</strong>).
             </span>
           </div>
           <div className="flex items-start gap-2.5">
             <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
             <span>
-              Cada ingreso, edición de cuerpos, trazo CAD y exportación PDF queda
-              registrado en el historial de auditoría.
+              Cada ingreso, edición de planos, trazo CAD y exportación queda registrado en el historial de auditoría.
             </span>
           </div>
         </div>
@@ -97,11 +94,11 @@ export const LoginScreen: React.FC = () => {
               />
             </svg>
           )}
-          {isSigningIn ? 'Verificando cuenta...' : 'Ingresar con Google (@alimarthno.cl)'}
+          {isSigningIn ? 'Verificando cuenta...' : 'Ingresar con cuenta de Google'}
         </button>
 
         <p className="text-[11px] text-center text-neutral-500">
-          Alimar S.A. · Sistema de Diseño Técnico de Redes
+          Creado por <span className="text-neutral-300 font-medium">Daniela I. Roa Vega</span>
         </p>
       </div>
     </div>

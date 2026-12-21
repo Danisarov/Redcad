@@ -11,6 +11,13 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailId(emailId) {
+      return emailId is string
+        && emailId.size() >= 5
+        && emailId.size() <= 160
+        && emailId.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -20,25 +27,63 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isWorkUser() {
-      return isSignedIn()
+      return request.auth != null
         && request.auth.token.email_verified == true
-        && request.auth.token.email is string
-        && request.auth.token.email.matches('^[a-zA-Z0-9._%+\\-]+@alimarthno\\.cl$');
+        && request.auth.token.email is string;
     }
 
-    function isAdmin() {
-      return isWorkUser() && (
-        request.auth.token.email == 'droa@alimarthno.cl'
-        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+    function authEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() && (
+        authEmailLower() == 'danielaroavega@gmail.com'
+        || authEmailLower() == 'droa@alimarthno.cl'
       );
     }
 
+    function hasAccessGrant() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/access_grants/$(authEmailLower()));
+    }
+
+    function grantRole() {
+      return get(/databases/$(database)/documents/access_grants/$(authEmailLower())).data.role;
+    }
+
+    function isAuthorizedUser() {
+      return isBootstrapAdmin() || hasAccessGrant();
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (hasAccessGrant() && grantRole() == 'admin');
+    }
+
+    function isEditorOrAdmin() {
+      return isAdmin()
+        || (hasAccessGrant() && grantRole() == 'editor');
+    }
+
     function isOwner(userId) {
-      return isWorkUser() && request.auth.uid == userId;
+      return isAuthorizedUser() && request.auth.uid == userId;
+    }
+
+    function isValidAccessGrant(data, emailId) {
+      return data.keys().hasAll([
+          'email', 'displayName', 'role', 'addedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'role', 'addedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidEmailId(emailId)
+        && data.email == emailId
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.role in ['admin', 'editor', 'viewer']
+        && data.addedByEmail is string && data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidNetPlan(data) {
@@ -121,12 +166,28 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // Shared corporate net plans
-    match /plans/{planId} {
-      allow get: if isWorkUser() && isValidId(planId);
-      allow list: if isWorkUser() && resource.data.companyDomain == 'alimarthno.cl';
+    // Role-based access invitations managed by Admin
+    match /access_grants/{emailId} {
+      allow get: if isAdmin() || (isSignedIn() && authEmailLower() == emailId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidAccessGrant(incoming(), emailId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidAccessGrant(incoming(), emailId)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
 
-      allow create: if isWorkUser()
+    // Shared drawings: viewers read-only, editors create/update, admins full control
+    match /plans/{planId} {
+      allow get: if isAuthorizedUser() && isValidId(planId);
+      allow list: if isAuthorizedUser() && resource.data.companyDomain == 'alimarthno.cl';
+
+      allow create: if isEditorOrAdmin()
         && isValidId(planId)
         && isValidNetPlan(incoming())
         && incoming().id == planId
@@ -137,7 +198,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isWorkUser()
+      allow update: if isEditorOrAdmin()
         && isValidId(planId)
         && isValidNetPlan(incoming())
         && incoming().id == existing().id
@@ -155,18 +216,18 @@ service cloud.firestore {
           'lastEditedByUid', 'lastEditedByName', 'lastEditedByEmail', 'updatedAt'
         ]);
 
-      allow delete: if isValidId(planId) && (isAdmin() || (isWorkUser() && existing().ownerUid == request.auth.uid));
+      allow delete: if isValidId(planId) && (isAdmin() || (isEditorOrAdmin() && existing().ownerUid == request.auth.uid));
     }
 
     // Immutable access and modification audit trail
     match /audit_logs/{logId} {
-      allow get: if isWorkUser() && isValidId(logId);
-      allow list: if isWorkUser() && resource.data.companyDomain == 'alimarthno.cl';
-      allow create: if isWorkUser() && isValidId(logId) && isValidAuditLog(incoming());
+      allow get: if isAuthorizedUser() && isValidId(logId);
+      allow list: if isAuthorizedUser() && resource.data.companyDomain == 'alimarthno.cl';
+      allow create: if isAuthorizedUser() && isValidId(logId) && isValidAuditLog(incoming());
       allow update, delete: if false;
     }
 
-    // Private work user profiles
+    // User profiles
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin() && resource.data.companyDomain == 'alimarthno.cl';
@@ -180,7 +241,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Admins allowlist (managed only in Firebase console)
+    // Legacy admins allowlist (read-only)
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list, create, update, delete: if false;

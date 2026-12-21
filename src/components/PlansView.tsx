@@ -8,7 +8,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import {createBlankPlan} from '../data/defaultPlans';
+import {createBlankPlan, createEmptyDrawing, createVichuquenTemplate} from '../data/defaultPlans';
 import type {NetPlan} from '../types/net';
 import {calculateBillOfMaterials} from '../utils/materials';
 
@@ -62,7 +62,7 @@ export const PlansView: React.FC<PlansViewProps> = ({
     setImportMsg(
       ok
         ? 'Plano importado correctamente al almacenamiento local.'
-        : 'El archivo seleccionado no es un plano .alimar.json válido.'
+        : 'El archivo seleccionado no es un plano .redcad.json válido.'
     );
     e.target.value = '';
     setTimeout(() => setImportMsg(null), 4000);
@@ -97,11 +97,23 @@ export const PlansView: React.FC<PlansViewProps> = ({
               Importar respaldo
             </button>
             <button
-              onClick={() => setShowNewForm((s) => !s)}
+              onClick={() => onCreatePlan(createVichuquenTemplate())}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-200 bg-[#1a1508] hover:bg-[#261e0c] border border-amber-500/35 rounded cursor-pointer"
+            >
+              Plantilla Vichuquén II
+            </button>
+            <button
+              onClick={() => onCreatePlan(createEmptyDrawing(`Dibujo ${plans.length + 1}`))}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-950 bg-sky-400 hover:bg-sky-300 rounded cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Nuevo plano
+              Dibujo limpio
+            </button>
+            <button
+              onClick={() => setShowNewForm((s) => !s)}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-200 bg-[#0d121a] hover:bg-[#17202e] border border-[#242f40] rounded cursor-pointer"
+            >
+              Nueva red base
             </button>
           </div>
         </div>
@@ -255,11 +267,11 @@ export const PlansView: React.FC<PlansViewProps> = ({
               Planos guardados localmente ({plans.length})
             </h2>
             <button
-              onClick={onResetDefault}
-              className="flex items-center gap-1 text-xs text-neutral-500 hover:text-neutral-300 cursor-pointer"
+              onClick={() => onCreatePlan(createVichuquenTemplate())}
+              className="flex items-center gap-1 text-xs text-neutral-500 hover:text-amber-300 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
-              Restaurar PAM Vichuquén II original
+              Cargar plantilla de muestra PAM Vichuquén II
             </button>
           </div>
 

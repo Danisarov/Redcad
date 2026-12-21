@@ -176,7 +176,7 @@ export const HistoryView: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `HISTORIAL_ALIMAR_REDCAD.csv`;
+    a.download = `HISTORIAL_REDCAD.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -189,7 +189,7 @@ export const HistoryView: React.FC = () => {
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#1d232d] pb-5">
           <div>
             <p className="text-xs text-neutral-400">
-              Registro inmutable · Cuentas @{ALLOWED_WORK_DOMAIN}
+              Registro inmutable de accesos y modificaciones por rol
             </p>
             <h1 className="text-2xl font-semibold text-neutral-100 mt-1 flex items-center gap-2.5">
               <History className="w-5 h-5 text-sky-400" />
