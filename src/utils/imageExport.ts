@@ -20,7 +20,7 @@ export async function exportSvgToRaster(
   let maxX = -Infinity;
   let maxY = -Infinity;
 
-  if (plan.bodies.length > 0) {
+  if (plan.bodies.length > 0 && !plan.bodiesConvertedToEntities) {
     const layout = computePlanLayout(plan);
     minX = 20;
     minY = 16;

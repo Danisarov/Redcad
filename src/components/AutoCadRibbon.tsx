@@ -1,51 +1,24 @@
-import React from 'react';
+import React, {useRef} from 'react';
 import {
-  ArrowUpRight,
   Calculator,
-  Circle,
   ClipboardCopy,
   ClipboardPaste,
-  ClipboardX,
-  Component,
-  Copy,
-  CopyPlus,
-  CornerUpRight,
-  Eraser,
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
-  FlipHorizontal2,
-  Grid,
+  FileUp,
   Group,
-  Hand,
-  Hash,
-  Hexagon,
   Layers,
   Lock,
-  Maximize2,
-  Minus,
-  MousePointer2,
-  Move,
-  MoveHorizontal,
-  Paintbrush,
-  PenTool,
   Redo2,
-  RotateCw,
-  Ruler,
-  Scaling,
   Scissors,
-  Spline,
-  Square,
-  Table,
-  Type,
   Undo2,
   Ungroup,
   Unlock,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import {
   BLOCK_CATALOG,
-  HATCH_PATTERNS,
   LINE_STYLES,
   LINE_WEIGHTS,
   type BlockKind,
@@ -54,13 +27,62 @@ import {
   type HatchPatternType,
   type LineStyleType,
 } from '../types/net';
+import {
+  AcadArcIcon,
+  AcadAreaIcon,
+  AcadArrayIcon,
+  AcadBreakIcon,
+  AcadChamferIcon,
+  AcadCircleIcon,
+  AcadCopyIcon,
+  AcadDimensionIcon,
+  AcadDistanceIcon,
+  AcadEllipseIcon,
+  AcadEraseIcon,
+  AcadExplodeIcon,
+  AcadExtendIcon,
+  AcadFilletIcon,
+  AcadHatchIcon,
+  AcadInsertBlockIcon,
+  AcadLineIcon,
+  AcadMTextIcon,
+  AcadMatchPropsIcon,
+  AcadMirrorIcon,
+  AcadMoveIcon,
+  AcadOffsetIcon,
+  AcadPanIcon,
+  AcadPolygonIcon,
+  AcadPolylineIcon,
+  AcadRectIcon,
+  AcadRegionIcon,
+  AcadRotateIcon,
+  AcadScaleIcon,
+  AcadSelectIcon,
+  AcadStretchIcon,
+  AcadTextSimpleIcon,
+  AcadTrimIcon,
+  AcadZoomExtentsIcon,
+  AcadZoomWindowIcon,
+} from './AutoCadIcons';
 import {ColorPalettePicker} from './ColorPalettePicker';
+import {HatchPatternPicker} from './HatchPatternPicker';
+
+export type RibbonModifyAction =
+  | 'scale_up'
+  | 'scale_down'
+  | 'array'
+  | 'explode'
+  | 'group'
+  | 'ungroup'
+  | 'clip_copy'
+  | 'clip_cut'
+  | 'clip_paste';
 
 interface AutoCadRibbonProps {
   activeTool: CadTool;
   onSelectTool: (tool: CadTool) => void;
   activeColor: string;
-  onSelectColor: (color: string) => void;
+  onSelectColor: (c: string) => void;
   activeLineWeight: number;
   onSelectLineWeight: (w: number) => void;
   activeLineStyle: LineStyleType;
@@ -84,33 +106,71 @@ interface AutoCadRibbonProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  onModifyAction: (
-    action:
-      | 'rotate'
-      | 'mirror'
-      | 'scale_up'
-      | 'scale_down'
-      | 'offset'
-      | 'array'
-      | 'fillet'
-      | 'trim'
-      | 'stretch'
-      | 'group'
-      | 'ungroup'
-      | 'clip_copy'
-      | 'clip_cut'
-      | 'clip_paste'
-  ) => void;
+  onModifyAction: (action: RibbonModifyAction) => void;
   onOpenCalculator: () => void;
+  onImportPdf?: (file: File) => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFitView: () => void;
+  isNetDrawing?: boolean;
 }
 
-const ribbonGroupCls =
-  'flex flex-col justify-between h-full px-2.5 border-r border-[#1f2632] shrink-0';
-const groupTitleCls =
-  'text-[10px] text-center text-neutral-400 pt-1 pb-0.5 leading-none tracking-wide font-medium';
+const RibbonGroup: React.FC<{label: string; children: React.ReactNode}> = ({label, children}) => (
+  <div className="flex flex-col justify-between h-full px-2.5 border-r border-[#1c232f] shrink-0">
+    <div className="flex items-center gap-1 flex-1 min-h-0">{children}</div>
+    <div className="text-[9.5px] font-medium text-neutral-500 text-center pb-0.5 tracking-wide select-none leading-none">
+      {label}
+    </div>
+  </div>
+);
+
+const BigBtn: React.FC<{
+  active?: boolean;
+  disabled?: boolean;
+  title: string;
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}> = ({active, disabled, title, label, onClick, children}) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    title={title}
+    className={`flex flex-col items-center justify-center gap-1 px-1.5 min-w-[42px] h-[54px] rounded transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+      active
+        ? 'bg-sky-500/20 text-sky-300 border border-sky-400/50'
+        : 'text-neutral-200 hover:bg-[#161c26] border border-transparent'
+    }`}
+  >
+    {children}
+    <span className="text-[9.5px] leading-none whitespace-nowrap">{label}</span>
+  </button>
+);
+
+const SmBtn: React.FC<{
+  active?: boolean;
+  disabled?: boolean;
+  title: string;
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}> = ({active, disabled, title, label, onClick, children}) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    title={title}
+    className={`flex items-center gap-1 px-1.5 h-[22px] rounded text-[10.5px] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-35 disabled:cursor-not-allowed ${
+      active
+        ? 'bg-sky-500/20 text-sky-300 border border-sky-400/50'
+        : 'text-neutral-200 hover:bg-[#161c26] border border-transparent'
+    }`}
+  >
+    {children}
+    <span>{label}</span>
+  </button>
+);
 
 export const AutoCadRibbon: React.FC<AutoCadRibbonProps> = ({
   activeTool,
@@ -142,381 +202,323 @@ export const AutoCadRibbon: React.FC<AutoCadRibbonProps> = ({
   onRedo,
   onModifyAction,
   onOpenCalculator,
+  onImportPdf,
   onZoomIn,
   onZoomOut,
   onFitView,
+  isNetDrawing = false,
 }) => {
-  const activeLayer = layers.find((l) => l.id === activeLayerId) ?? layers[0];
-
-  const bigBtn = (tool: CadTool, label: string, icon: React.ReactNode, shortcut?: string) => {
-    const active = activeTool === tool;
-    return (
-      <button
-        type="button"
-        onClick={() => onSelectTool(tool)}
-        title={shortcut ? `${label} (${shortcut})` : label}
-        className={`flex flex-col items-center justify-center gap-1.5 px-2 h-[74px] min-w-[48px] rounded transition-colors cursor-pointer shrink-0 ${
-          active
-            ? 'bg-sky-500/20 text-sky-300 border border-sky-400/60'
-            : 'text-neutral-200 hover:bg-[#161e2b] border border-transparent'
-        }`}
-      >
-        {icon}
-        <span className="text-[10.5px] leading-none whitespace-nowrap">{label}</span>
-      </button>
-    );
-  };
-
-  const miniToolBtn = (tool: CadTool, label: string, icon: React.ReactNode, shortcut?: string) => {
-    const active = activeTool === tool;
-    return (
-      <button
-        type="button"
-        onClick={() => onSelectTool(tool)}
-        title={shortcut ? `${label} (${shortcut})` : label}
-        className={`flex items-center gap-1.5 px-2 py-[3px] rounded text-[10.5px] whitespace-nowrap cursor-pointer transition-colors ${
-          active
-            ? 'bg-sky-500/25 text-sky-300 border border-sky-400/50'
-            : 'text-neutral-200 hover:bg-[#161e2b] border border-transparent'
-        }`}
-      >
-        {icon}
-        <span>{label}</span>
-      </button>
-    );
-  };
-
-  const modifyBtn = (
-    action: Parameters<AutoCadRibbonProps['onModifyAction']>[0],
-    label: string,
-    icon: React.ReactNode,
-    disabled = false,
-    title?: string
-  ) => (
-    <button
-      type="button"
-      onClick={() => onModifyAction(action)}
-      disabled={disabled}
-      title={title || label}
-      className="flex items-center gap-1.5 px-2 py-[3px] rounded text-[10.5px] text-neutral-200 hover:bg-[#161e2b] hover:text-white disabled:opacity-30 disabled:pointer-events-none whitespace-nowrap cursor-pointer transition-colors"
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
-  );
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const currentLayer = layers.find((l) => l.id === activeLayerId) ?? layers[0];
 
   return (
-    <div
-      role="toolbar"
-      aria-label="Cinta de herramientas AutoCAD"
-      className="w-full min-h-[112px] shrink-0 bg-[#0b0e14] border-b border-[#1d2430] flex items-stretch overflow-x-auto select-none z-30 px-1.5 pt-2 pb-1.5 print:hidden"
-    >
-      {/* DRAW (Dibujo) */}
-      <div className={ribbonGroupCls}>
-        <div className="flex items-center gap-1 h-[82px]">
-          {bigBtn('select', 'Selec.', <MousePointer2 className="w-[18px] h-[18px]" />, 'V')}
-          {bigBtn('line', 'Línea', <Minus className="w-[18px] h-[18px] -rotate-45" />, 'L')}
-          {bigBtn('polyline', 'Polilínea', <PenTool className="w-[18px] h-[18px]" />, 'P')}
-          {bigBtn('circle', 'Círculo', <Circle className="w-[18px] h-[18px]" />, 'C')}
-          {bigBtn('arc', 'Arco', <Spline className="w-[18px] h-[18px]" />, 'A')}
-          <div className="flex flex-col justify-center gap-1 ml-0.5">
-            {miniToolBtn('rect', 'Rect.', <Square className="w-3.5 h-3.5" />, 'R')}
-            {miniToolBtn('polygon', 'Polígono', <Hexagon className="w-3.5 h-3.5" />)}
-            {miniToolBtn('ellipse', 'Elipse', <Circle className="w-3.5 h-3.5 scale-x-125" />)}
-          </div>
-          <div className="flex flex-col justify-center gap-1">
-            {miniToolBtn('erase', 'Borrar', <Eraser className="w-3.5 h-3.5 text-red-400" />, 'E / Supr')}
-          </div>
+    <div className="shrink-0 bg-[#0b0e14] border-b border-[#1f2632] flex items-stretch overflow-x-auto overflow-y-hidden h-[82px] py-1 print:hidden">
+      {/* 1. Dibujo (classic AutoCAD icons) */}
+      <RibbonGroup label="Dibujo">
+        <BigBtn active={activeTool === 'select'} onClick={() => onSelectTool('select')} title="Seleccionar (V) · Clic o arrastre recuadro" label="Selec.">
+          <AcadSelectIcon />
+        </BigBtn>
+        <BigBtn active={activeTool === 'line'} onClick={() => onSelectTool('line')} title="Línea (L) · Escribe distancia + Enter" label="Línea">
+          <AcadLineIcon />
+        </BigBtn>
+        <BigBtn active={activeTool === 'polyline'} onClick={() => onSelectTool('polyline')} title="Polilínea (PL) · C cerrar · U deshacer" label="Polilínea">
+          <AcadPolylineIcon />
+        </BigBtn>
+        <BigBtn active={activeTool === 'circle'} onClick={() => onSelectTool('circle')} title="Círculo (C)" label="Círculo">
+          <AcadCircleIcon />
+        </BigBtn>
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn active={activeTool === 'rect'} onClick={() => onSelectTool('rect')} title="Rectángulo (REC)" label="Rect.">
+            <AcadRectIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'polygon'} onClick={() => onSelectTool('polygon')} title="Polígono (POL)" label="Políg.">
+            <AcadPolygonIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'ellipse'} onClick={() => onSelectTool('ellipse')} title="Elipse (EL)" label="Elipse">
+            <AcadEllipseIcon className="w-3.5 h-3.5" />
+          </SmBtn>
         </div>
-        <div className={groupTitleCls}>Dibujo</div>
-      </div>
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn active={activeTool === 'arc'} onClick={() => onSelectTool('arc')} title="Arco (A)" label="Arco">
+            <AcadArcIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'region'} onClick={() => onSelectTool('region')} title="Región (REG) · Unir contorno cerrado" label="Región">
+            <AcadRegionIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'hatch'} onClick={() => onSelectTool('hatch')} title="Sombreado / Achurado (SMB) · Clic dentro de figura cerrada" label="Somb.">
+            <AcadHatchIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+        </div>
+        <div className="flex flex-col justify-center gap-1 pl-0.5">
+          <HatchPatternPicker
+            value={activeHatchPattern}
+            color={activeColor}
+            onChange={onSelectHatchPattern}
+            variant="dropdown"
+          />
+          <SmBtn active={activeTool === 'erase'} onClick={() => onSelectTool('erase')} title="Borrar (B) · Clic o arrastre recuadro" label="Borrar">
+            <AcadEraseIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+        </div>
+      </RibbonGroup>
 
-      {/* MODIFY (Modificar — incluye Achurar y selector de patrón) */}
-      <div className={ribbonGroupCls}>
-        <div className="flex items-center gap-2 h-[82px]">
-          <div className="grid grid-cols-3 gap-x-1 gap-y-0.5 content-center">
-            {miniToolBtn('move', 'Mover', <Move className="w-3.5 h-3.5" />, 'M')}
-            {modifyBtn('rotate', 'Rotar', <RotateCw className="w-3.5 h-3.5" />, !hasSelectedEntity, 'Rotar selección +15°')}
-            {modifyBtn('trim', 'Recortar', <Scissors className="w-3.5 h-3.5" />, !hasSelectedEntity, 'Recortar línea a la mitad')}
+      {/* 2. Modificar (exact AutoCAD interactive tools) */}
+      <RibbonGroup label="Modificar">
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn active={activeTool === 'move'} onClick={() => onSelectTool('move')} title="Desplazar / Mover (D)" label="Desplazar">
+            <AcadMoveIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'copy'} onClick={() => onSelectTool('copy')} title="Copiar objeto (CO) · Punto base → destino" label="Copiar">
+            <AcadCopyIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'offset'} onClick={() => onSelectTool('offset')} title="Equidistancia / Desfase (EQ) · Distancia primero" label="Desfase">
+            <AcadOffsetIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+        </div>
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn active={activeTool === 'rotate'} onClick={() => onSelectTool('rotate')} title="Rotar (GI) · Sigue la dirección del mouse" label="Rotar">
+            <AcadRotateIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'mirror'} onClick={() => onSelectTool('mirror')} title="Simetría / Espejo (SI) · Eje 2 puntos" label="Simetría">
+            <AcadMirrorIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'stretch'} onClick={() => onSelectTool('stretch')} title="Estirar sobre su eje (EI) · Sin rotar" label="Estirar">
+            <AcadStretchIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+        </div>
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn active={activeTool === 'extend'} onClick={() => onSelectTool('extend')} title="Alargar hasta intersección (AL) · Sin rotar" label="Alargar">
+            <AcadExtendIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'trim'} onClick={() => onSelectTool('trim')} title="Recortar en intersección (RR)" label="Recortar">
+            <AcadTrimIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'break'} onClick={() => onSelectTool('break')} title="Separar en dos tramos" label="Separar">
+            <AcadBreakIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+        </div>
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn active={activeTool === 'chamfer'} onClick={() => onSelectTool('chamfer')} title="Chaflán (CHA)" label="Chaflán">
+            <AcadChamferIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'fillet'} onClick={() => onSelectTool('fillet')} title="Empalme (MP)" label="Empalme">
+            <AcadFilletIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn disabled={!hasSelectedEntity} onClick={() => onModifyAction('explode')} title="Descomponer en líneas individuales (DP)" label="Descomp.">
+            <AcadExplodeIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+        </div>
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn disabled={!hasSelectedEntity} onClick={() => onModifyAction('scale_up')} title="Escalar +20% (ES)" label="Escala+">
+            <AcadScaleIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn disabled={!hasSelectedEntity} onClick={() => onModifyAction('scale_down')} title="Escalar -15% (ES)" label="Escala−">
+            <AcadScaleIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn disabled={!hasSelectedEntity} onClick={() => onModifyAction('array')} title="Matriz lineal 3×1 (MA)" label="Matriz">
+            <AcadArrayIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+        </div>
+      </RibbonGroup>
 
-            {miniToolBtn('copy', 'Copiar', <Copy className="w-3.5 h-3.5" />, 'CP')}
-            {modifyBtn('mirror', 'Espejo', <FlipHorizontal2 className="w-3.5 h-3.5" />, !hasSelectedEntity, 'Espejo horizontal')}
-            {modifyBtn('fillet', 'Empalme', <CornerUpRight className="w-3.5 h-3.5" />, !hasSelectedEntity, 'Aplicar radio de empalme')}
+      {/* 3. Texto, Anotación y Medición */}
+      <RibbonGroup label="Texto y Medidas">
+        <BigBtn active={activeTool === 'text'} onClick={() => onSelectTool('text')} title="Texto simple en el lienzo (T)" label="Texto">
+          <AcadTextSimpleIcon />
+        </BigBtn>
+        <BigBtn active={activeTool === 'mtext'} onClick={() => onSelectTool('mtext')} title="Texto múltiple en el lienzo (TXM)" label="Txt. Múlt.">
+          <AcadMTextIcon />
+        </BigBtn>
+        <BigBtn active={activeTool === 'dimension'} onClick={() => onSelectTool('dimension')} title="Cota lineal" label="Cota">
+          <AcadDimensionIcon />
+        </BigBtn>
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn active={activeTool === 'measure'} onClick={() => onSelectTool('measure')} title="Medir distancia y ángulo (DI)" label="Distancia">
+            <AcadDistanceIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'area'} onClick={() => onSelectTool('area')} title="Medir área y perímetro (AREA)" label="Área">
+            <AcadAreaIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn active={activeTool === 'table'} onClick={() => onSelectTool('table')} title="Insertar tabla editable" label="Tabla">
+            <AcadRectIcon className="w-3.5 h-3.5" />
+          </SmBtn>
+        </div>
+      </RibbonGroup>
 
-            {modifyBtn('stretch', 'Estirar', <MoveHorizontal className="w-3.5 h-3.5" />, !hasSelectedEntity, 'Estirar horizontalmente')}
-            {modifyBtn('scale_up', 'Escalar+', <Scaling className="w-3.5 h-3.5" />, !hasSelectedEntity, 'Escalar ×1.2')}
-            {modifyBtn('array', 'Matriz', <Grid className="w-3.5 h-3.5" />, !hasSelectedEntity, 'Matriz lineal 3×1')}
-
-            {modifyBtn('offset', 'Desfase', <CopyPlus className="w-3.5 h-3.5" />, !hasSelectedEntity, 'Desfase paralelo')}
-            {modifyBtn('scale_down', 'Escalar−', <Scaling className="w-3.5 h-3.5 scale-90" />, !hasSelectedEntity, 'Escalar ×0.85')}
-            {miniToolBtn('hatch', 'Achurar', <Hash className="w-3.5 h-3.5 text-sky-400" />, 'H')}
-          </div>
-
-          <div className="flex flex-col justify-center gap-1 pl-1.5 border-l border-[#1c2432]">
-            <span className="text-[9.5px] text-neutral-400">Patrón achurado</span>
-            <select
-              value={activeHatchPattern}
-              onChange={(e) => {
-                onSelectHatchPattern(e.target.value as HatchPatternType);
-              }}
-              title="Alternativa de achurado"
-              className="h-6 w-32 px-1.5 text-[10.5px] bg-black border border-[#2a3444] rounded text-neutral-100 outline-none focus:border-sky-400"
-            >
-              {HATCH_PATTERNS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
+      {/* 4. Capas */}
+      <RibbonGroup label="Capas">
+        <BigBtn onClick={onOpenLayersManager} title="Administrador de capas" label="Capas">
+          <Layers className="w-5 h-5 text-sky-400" />
+        </BigBtn>
+        <div className="flex flex-col gap-1 justify-center">
+          <select
+            value={activeLayerId}
+            onChange={(e) => onSelectLayer(e.target.value)}
+            className="h-6 text-[11px] bg-black border border-[#2a3444] rounded px-1.5 text-neutral-100 outline-none focus:border-sky-400 w-[124px]"
+          >
+            {layers.map((l) => (
+              <option key={l.id} value={l.id}>{l.name}</option>
+            ))}
+          </select>
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => onSelectTool('hatch')}
-              className="h-5 px-2 rounded text-[10px] bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-400/30 cursor-pointer"
+              onClick={() => currentLayer && onToggleLayerVisible(currentLayer.id)}
+              title={currentLayer?.visible ? 'Ocultar capa' : 'Mostrar capa'}
+              className="flex items-center gap-1 px-1.5 h-5 rounded text-[10px] bg-black border border-[#263041] text-neutral-300 hover:border-sky-400 cursor-pointer"
             >
-              Dibujar achurado
+              {currentLayer?.visible ? <Eye className="w-3 h-3 text-sky-400" /> : <EyeOff className="w-3 h-3 text-neutral-500" />}
+              Ver
+            </button>
+            <button
+              type="button"
+              onClick={() => currentLayer && onToggleLayerLock(currentLayer.id)}
+              title={currentLayer?.locked ? 'Desbloquear capa' : 'Bloquear capa'}
+              className="flex items-center gap-1 px-1.5 h-5 rounded text-[10px] bg-black border border-[#263041] text-neutral-300 hover:border-sky-400 cursor-pointer"
+            >
+              {currentLayer?.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3 text-neutral-400" />}
+              Bloq.
+            </button>
+            <button
+              type="button"
+              onClick={onMatchLayer}
+              disabled={!hasSelectedEntity}
+              className="px-1.5 h-5 rounded text-[10px] bg-black border border-[#263041] text-neutral-300 hover:border-sky-400 disabled:opacity-35 cursor-pointer"
+            >
+              Asignar
             </button>
           </div>
         </div>
-        <div className={groupTitleCls}>Modificar</div>
-      </div>
+      </RibbonGroup>
 
-      {/* ANNOTATION (Anotación) */}
-      <div className={ribbonGroupCls}>
-        <div className="flex items-center gap-1 h-[82px]">
-          {bigBtn('text', 'Texto', <Type className="w-[18px] h-[18px]" />, 'T')}
-          {bigBtn('dimension', 'Cota', <Ruler className="w-[18px] h-[18px]" />, 'D')}
-          <div className="flex flex-col justify-center gap-1 ml-0.5">
-            {miniToolBtn('leader', 'Directriz', <ArrowUpRight className="w-3.5 h-3.5" />)}
-            {miniToolBtn('table', 'Tabla', <Table className="w-3.5 h-3.5" />)}
-            {miniToolBtn('measure', 'Medir', <Ruler className="w-3.5 h-3.5 text-sky-400" />)}
-          </div>
-        </div>
-        <div className={groupTitleCls}>Anotación</div>
-      </div>
-
-      {/* PROPERTIES (Propiedades: Paleta con códigos, Espesor, Tipo de línea) */}
-      <div className={ribbonGroupCls}>
-        <div className="flex items-center gap-2 h-[82px]">
-          <button
-            type="button"
-            onClick={onMatchProperties}
-            disabled={!hasSelectedEntity}
-            title="Igualar propiedades desde el trazo seleccionado"
-            className="flex flex-col items-center justify-center gap-1.5 px-2 h-[74px] rounded text-neutral-200 hover:bg-[#161e2b] disabled:opacity-30 cursor-pointer"
-          >
-            <Paintbrush className="w-[18px] h-[18px]" />
-            <span className="text-[10.5px] leading-none">Igualar</span>
-          </button>
-
-          <div className="flex flex-col justify-center gap-1.5 min-w-[196px]">
-            <div className="flex items-center gap-1.5">
-              <ColorPalettePicker
-                value={activeColor}
-                onChange={onSelectColor}
-                compact
-                fullWidth
-              />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <select
-                value={activeLineWeight}
-                onChange={(e) => onSelectLineWeight(Number(e.target.value))}
-                title="Espesor de línea"
-                className="h-6 w-[66px] px-1 text-[10.5px] bg-black border border-[#2a3444] rounded text-neutral-100 outline-none font-mono focus:border-sky-400"
-              >
-                {LINE_WEIGHTS.map((w) => (
-                  <option key={w} value={w}>
-                    {w.toFixed(1)} px
-                  </option>
-                ))}
-              </select>
-              <select
-                value={activeLineStyle}
-                onChange={(e) => onSelectLineStyle(e.target.value as LineStyleType)}
-                title="Tipo de línea (aplica a trazos nuevos y a la selección)"
-                className="h-6 flex-1 min-w-[122px] px-1.5 text-[10.5px] bg-black border border-[#2a3444] rounded text-neutral-100 outline-none focus:border-sky-400"
-              >
-                {LINE_STYLES.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {selectedCount > 0 && (
-              <div className="text-[9.5px] text-sky-400 font-mono leading-none">
-                Aplica a {selectedCount} {selectedCount === 1 ? 'objeto seleccionado' : 'objetos seleccionados'}
-              </div>
-            )}
-          </div>
-        </div>
-        <div className={groupTitleCls}>Propiedades</div>
-      </div>
-
-      {/* LAYERS (Capas) */}
-      <div className={ribbonGroupCls}>
-        <div className="flex items-center gap-2 h-[82px]">
-          <button
-            type="button"
-            onClick={onOpenLayersManager}
-            className="flex flex-col items-center justify-center gap-1.5 px-2 h-[74px] rounded text-neutral-200 hover:bg-[#161e2b] cursor-pointer"
-            title="Administrar propiedades de capas"
-          >
-            <Layers className="w-[18px] h-[18px] text-sky-400" />
-            <span className="text-[10.5px] leading-none">Capas</span>
-          </button>
-
-          <div className="flex flex-col justify-center gap-1.5">
+      {/* 5. Propiedades (color code, lineweight, line style, match) */}
+      <RibbonGroup label="Propiedades">
+        <BigBtn disabled={!hasSelectedEntity} onClick={onMatchProperties} title="Igualar propiedades (IP)" label="Igualar">
+          <AcadMatchPropsIcon />
+        </BigBtn>
+        <div className="flex flex-col gap-1 justify-center">
+          <ColorPalettePicker value={activeColor} onChange={onSelectColor} compact />
+          <div className="flex items-center gap-1">
             <select
-              value={activeLayerId}
-              onChange={(e) => onSelectLayer(e.target.value)}
-              className="h-6 w-32 px-1.5 text-[11px] bg-black border border-[#2a3444] rounded text-neutral-100 outline-none focus:border-sky-400"
+              value={activeLineWeight}
+              onChange={(e) => onSelectLineWeight(Number(e.target.value))}
+              title="Espesor de línea"
+              className="h-5 text-[10px] bg-black border border-[#2a3444] rounded px-1 text-neutral-200 font-mono outline-none"
             >
-              {layers.map((layer) => (
-                <option key={layer.id} value={layer.id}>
-                  {layer.name}
-                </option>
+              {LINE_WEIGHTS.map((w) => (
+                <option key={w} value={w}>{w.toFixed(1)} px</option>
               ))}
             </select>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => activeLayer && onToggleLayerVisible(activeLayer.id)}
-                title={activeLayer?.visible ? 'Ocultar capa actual' : 'Mostrar capa actual'}
-                className="px-1.5 py-0.5 rounded bg-[#141a24] hover:bg-[#1e2736] text-neutral-200 cursor-pointer flex items-center gap-1 text-[10px]"
-              >
-                {activeLayer?.visible ? <Eye className="w-3 h-3 text-sky-300" /> : <EyeOff className="w-3 h-3 text-neutral-500" />}
-                Ver
-              </button>
-              <button
-                type="button"
-                onClick={() => activeLayer && onToggleLayerLock(activeLayer.id)}
-                title={activeLayer?.locked ? 'Desbloquear capa actual' : 'Bloquear capa actual'}
-                className="px-1.5 py-0.5 rounded bg-[#141a24] hover:bg-[#1e2736] text-neutral-200 cursor-pointer flex items-center gap-1 text-[10px]"
-              >
-                {activeLayer?.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3 text-neutral-400" />}
-                Bloq.
-              </button>
-              <button
-                type="button"
-                onClick={onMatchLayer}
-                disabled={!hasSelectedEntity}
-                title="Asignar capa actual al objeto seleccionado"
-                className="px-1.5 py-0.5 rounded bg-[#141a24] hover:bg-[#1e2736] text-neutral-200 disabled:opacity-30 cursor-pointer text-[10px]"
-              >
-                Asignar
-              </button>
-            </div>
+            <select
+              value={activeLineStyle}
+              onChange={(e) => onSelectLineStyle(e.target.value as LineStyleType)}
+              title="Tipo de línea"
+              className="h-5 text-[10px] bg-black border border-[#2a3444] rounded px-1 text-neutral-200 outline-none max-w-[116px]"
+            >
+              {LINE_STYLES.map((s) => (
+                <option key={s.id} value={s.id}>{s.label}</option>
+              ))}
+            </select>
           </div>
         </div>
-        <div className={groupTitleCls}>Capas</div>
-      </div>
+      </RibbonGroup>
 
-      {/* BLOCK (Bloques Náuticos) */}
-      <div className={ribbonGroupCls}>
-        <div className="flex items-center gap-1.5 h-[82px]">
-          {bigBtn('block', 'Insertar', <Component className="w-[18px] h-[18px]" />)}
-          <div className="flex flex-col justify-center gap-1">
+      {/* 6. PDF & Símbolos (net symbols only shown when editing a net plan!) */}
+      <RibbonGroup label={isNetDrawing ? 'PDF / Bloques Red' : 'Plano PDF'}>
+        {onImportPdf && (
+          <>
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept="application/pdf,.pdf"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onImportPdf(file);
+                e.target.value = '';
+              }}
+            />
+            <BigBtn
+              onClick={() => pdfInputRef.current?.click()}
+              title="Importar plano PDF y editar todas sus líneas y textos"
+              label="Import. PDF"
+            >
+              <FileUp className="w-5 h-5 text-sky-400" />
+            </BigBtn>
+          </>
+        )}
+        {isNetDrawing && (
+          <>
+            <BigBtn active={activeTool === 'block'} onClick={() => onSelectTool('block')} title="Insertar símbolo de red (IN)" label="Insertar">
+              <AcadInsertBlockIcon />
+            </BigBtn>
             <select
               value={selectedBlockKind}
-              onChange={(e) => {
-                onSelectBlockKind(e.target.value as BlockKind);
-                onSelectTool('block');
-              }}
-              className="h-6 w-24 px-1 text-[11px] bg-black border border-[#2a3444] rounded text-neutral-100 outline-none focus:border-sky-400"
+              onChange={(e) => onSelectBlockKind(e.target.value as BlockKind)}
+              className="h-6 text-[11px] bg-black border border-[#2a3444] rounded px-1.5 text-neutral-100 outline-none"
             >
               {BLOCK_CATALOG.map((b) => (
-                <option key={b.kind} value={b.kind}>
-                  {b.label}
-                </option>
+                <option key={b.kind} value={b.kind}>{b.label}</option>
               ))}
             </select>
-            <span className="text-[10px] text-neutral-500">Símbolos de red</span>
-          </div>
-        </div>
-        <div className={groupTitleCls}>Bloques</div>
-      </div>
+          </>
+        )}
+      </RibbonGroup>
 
-      {/* GROUPS & UTILITIES */}
-      <div className={ribbonGroupCls}>
-        <div className="flex flex-col justify-center gap-1 h-[82px]">
-          {modifyBtn('group', 'Agrupar', <Group className="w-3.5 h-3.5" />, !hasSelectedEntity)}
-          {modifyBtn('ungroup', 'Desagrup.', <Ungroup className="w-3.5 h-3.5" />, !hasSelectedEntity)}
-          <button
-            type="button"
-            onClick={onOpenCalculator}
-            className="flex items-center gap-1.5 px-2 py-[3px] rounded text-[10.5px] text-neutral-200 hover:bg-[#161e2b] cursor-pointer whitespace-nowrap"
-            title="Calculadora rápida Brazas ↔ Metros"
-          >
+      {/* 7. Utilidades & Portapapeles */}
+      <RibbonGroup label="Utilidades">
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn disabled={selectedCount < 2} onClick={() => onModifyAction('group')} title="Agrupar selección" label="Agrupar">
+            <Group className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn disabled={!hasSelectedEntity} onClick={() => onModifyAction('ungroup')} title="Desagrupar" label="Desagrup.">
+            <Ungroup className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn onClick={onOpenCalculator} title="Calculadora geométrica (sumar áreas y distancias)" label="Calc.">
             <Calculator className="w-3.5 h-3.5 text-sky-400" />
-            <span>Calc. Bz/m</span>
+          </SmBtn>
+        </div>
+        <div className="flex flex-col justify-center gap-0.5">
+          <SmBtn disabled={!hasClipboard} onClick={() => onModifyAction('clip_paste')} title="Pegar (Ctrl+V)" label="Pegar">
+            <ClipboardPaste className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn disabled={!hasSelectedEntity} onClick={() => onModifyAction('clip_copy')} title="Copiar (Ctrl+C)" label="Copiar">
+            <ClipboardCopy className="w-3.5 h-3.5" />
+          </SmBtn>
+          <SmBtn disabled={!hasSelectedEntity} onClick={() => onModifyAction('clip_cut')} title="Cortar (Ctrl+X)" label="Cortar">
+            <Scissors className="w-3.5 h-3.5" />
+          </SmBtn>
+        </div>
+      </RibbonGroup>
+
+      {/* 8. Vista (Zoom, Zoom Ventana, Zoom Extender, Encuadre) */}
+      <RibbonGroup label="Vista">
+        <BigBtn active={activeTool === 'pan'} onClick={() => onSelectTool('pan')} title="Encuadre (H) o Espacio+Arrastre" label="Encuadre">
+          <AcadPanIcon />
+        </BigBtn>
+        <BigBtn active={activeTool === 'zoom_window'} onClick={() => onSelectTool('zoom_window')} title="Zoom ventana" label="Ventana">
+          <AcadZoomWindowIcon />
+        </BigBtn>
+        <BigBtn onClick={onFitView} title="Zoom extender (F)" label="Extender">
+          <AcadZoomExtentsIcon />
+        </BigBtn>
+        <div className="flex flex-col justify-center gap-0.5">
+          <button type="button" onClick={onZoomIn} title="Zoom +" className="p-1 rounded hover:bg-[#161c26] text-neutral-300 cursor-pointer">
+            <ChevronUp className="w-4 h-4" />
+          </button>
+          <button type="button" onClick={onZoomOut} title="Zoom -" className="p-1 rounded hover:bg-[#161c26] text-neutral-300 cursor-pointer">
+            <ChevronDown className="w-4 h-4" />
           </button>
         </div>
-        <div className={groupTitleCls}>Grupos/Util.</div>
-      </div>
-
-      {/* CLIPBOARD (Portapapeles) */}
-      <div className={ribbonGroupCls}>
-        <div className="flex flex-col justify-center gap-1 h-[82px]">
-          {modifyBtn('clip_paste', 'Pegar', <ClipboardPaste className="w-3.5 h-3.5" />, !hasClipboard)}
-          {modifyBtn('clip_copy', 'Copiar', <ClipboardCopy className="w-3.5 h-3.5" />, !hasSelectedEntity)}
-          {modifyBtn('clip_cut', 'Cortar', <ClipboardX className="w-3.5 h-3.5" />, !hasSelectedEntity)}
-        </div>
-        <div className={groupTitleCls}>Portapapeles</div>
-      </div>
-
-      {/* VIEW & HISTORY */}
-      <div className="flex flex-col justify-between h-full px-2.5 shrink-0">
-        <div className="flex items-center gap-1 h-[82px]">
-          {bigBtn('pan', 'Encuadrar', <Hand className="w-[18px] h-[18px]" />, 'H')}
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              type="button"
-              onClick={onZoomIn}
-              title="Acercar"
-              className="p-1.5 rounded text-neutral-200 hover:bg-[#161e2b] cursor-pointer"
-            >
-              <ZoomIn className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onUndo}
-              disabled={!canUndo}
-              title="Deshacer (Ctrl+Z)"
-              className="p-1.5 rounded text-neutral-200 hover:bg-[#161e2b] disabled:opacity-30 cursor-pointer"
-            >
-              <Undo2 className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onZoomOut}
-              title="Alejar"
-              className="p-1.5 rounded text-neutral-200 hover:bg-[#161e2b] cursor-pointer"
-            >
-              <ZoomOut className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onRedo}
-              disabled={!canRedo}
-              title="Rehacer (Ctrl+Y)"
-              className="p-1.5 rounded text-neutral-200 hover:bg-[#161e2b] disabled:opacity-30 cursor-pointer"
-            >
-              <Redo2 className="w-4 h-4" />
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={onFitView}
-            title="Ajustar plano completo (F)"
-            className="flex flex-col items-center justify-center gap-1.5 px-2 h-[74px] rounded text-neutral-200 hover:bg-[#161e2b] cursor-pointer"
-          >
-            <Maximize2 className="w-[18px] h-[18px]" />
-            <span className="text-[10.5px] leading-none">Ajustar</span>
+        <div className="flex flex-col justify-center gap-0.5">
+          <button type="button" onClick={onUndo} disabled={!canUndo} title="Deshacer (Ctrl+Z)" className="p-1 rounded hover:bg-[#161c26] text-neutral-300 disabled:opacity-30 cursor-pointer">
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button type="button" onClick={onRedo} disabled={!canRedo} title="Rehacer (Ctrl+Y)" className="p-1 rounded hover:bg-[#161c26] text-neutral-300 disabled:opacity-30 cursor-pointer">
+            <Redo2 className="w-4 h-4" />
           </button>
         </div>
-        <div className={groupTitleCls}>Vista</div>
-      </div>
+      </RibbonGroup>
     </div>
   );
 };

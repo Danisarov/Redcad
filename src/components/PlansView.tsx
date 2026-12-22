@@ -3,13 +3,14 @@ import {
   Copy,
   Download,
   FileJson,
+  FileUp,
   Plus,
   RotateCcw,
   Trash2,
   Upload,
 } from 'lucide-react';
 import {createBlankPlan, createEmptyDrawing, createVichuquenTemplate} from '../data/defaultPlans';
-import type {NetPlan} from '../types/net';
+import {isNetPlan, type NetPlan} from '../types/net';
 import {calculateBillOfMaterials} from '../utils/materials';
 
 interface PlansViewProps {
@@ -22,6 +23,8 @@ interface PlansViewProps {
   onDeletePlan: (id: string) => void;
   onExportJson: (plan: NetPlan) => void;
   onImportJson: (file: File) => Promise<boolean>;
+  onImportPdf: (file: File) => Promise<void>;
+  onImportDwg: (file: File) => Promise<void>;
   onResetDefault: () => void;
 }
 
@@ -35,9 +38,13 @@ export const PlansView: React.FC<PlansViewProps> = ({
   onDeletePlan,
   onExportJson,
   onImportJson,
+  onImportPdf,
+  onImportDwg,
   onResetDefault,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
+  const pdfRef = useRef<HTMLInputElement>(null);
+  const dwgRef = useRef<HTMLInputElement>(null);
   const [newName, setNewName] = useState('');
   const [newVessel, setNewVessel] = useState('');
   const [importMsg, setImportMsg] = useState<string | null>(null);
@@ -77,7 +84,7 @@ export const PlansView: React.FC<PlansViewProps> = ({
               Almacenamiento local sin conexión · Guardado automático en este equipo
             </p>
             <h1 className="text-2xl font-semibold text-neutral-100 mt-1">
-              Mis planos de redes
+              Mis planos y dibujos
             </h1>
           </div>
 
@@ -89,31 +96,67 @@ export const PlansView: React.FC<PlansViewProps> = ({
               onChange={handleFileChange}
               className="hidden"
             />
+            <input
+              ref={pdfRef}
+              type="file"
+              accept="application/pdf,.pdf"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (file) await onImportPdf(file);
+                e.target.value = '';
+              }}
+              className="hidden"
+            />
+            <input
+              ref={dwgRef}
+              type="file"
+              accept=".dwg,.dxf,application/acad,application/x-acad,image/vnd.dwg"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (file) await onImportDwg(file);
+                e.target.value = '';
+              }}
+              className="hidden"
+            />
             <button
-              onClick={() => fileRef.current?.click()}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-200 bg-[#0d121a] hover:bg-[#17202e] border border-[#242f40] rounded cursor-pointer"
+              onClick={() => dwgRef.current?.click()}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-950 bg-emerald-400 hover:bg-emerald-300 rounded cursor-pointer"
             >
-              <Upload className="w-3.5 h-3.5" />
-              Importar respaldo
+              <FileUp className="w-3.5 h-3.5" />
+              Importar DWG / DXF
             </button>
             <button
-              onClick={() => onCreatePlan(createVichuquenTemplate())}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-200 bg-[#1a1508] hover:bg-[#261e0c] border border-amber-500/35 rounded cursor-pointer"
+              onClick={() => pdfRef.current?.click()}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-950 bg-sky-400 hover:bg-sky-300 rounded cursor-pointer"
             >
-              Plantilla Vichuquén II
+              <FileUp className="w-3.5 h-3.5" />
+              Importar PDF (editable)
             </button>
             <button
               onClick={() => onCreatePlan(createEmptyDrawing(`Dibujo ${plans.length + 1}`))}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-950 bg-sky-400 hover:bg-sky-300 rounded cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-100 bg-[#0d121a] hover:bg-[#17202e] border border-[#242f40] rounded cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Dibujo limpio
             </button>
             <button
-              onClick={() => setShowNewForm((s) => !s)}
+              onClick={() => fileRef.current?.click()}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-200 bg-[#0d121a] hover:bg-[#17202e] border border-[#242f40] rounded cursor-pointer"
             >
-              Nueva red base
+              <Upload className="w-3.5 h-3.5" />
+              Abrir respaldo
+            </button>
+            <button
+              onClick={() => onCreatePlan(createVichuquenTemplate())}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-200 bg-[#1a1508] hover:bg-[#261e0c] border border-amber-500/35 rounded cursor-pointer"
+            >
+              Ejemplo Red Alimar
+            </button>
+            <button
+              onClick={() => setShowNewForm((s) => !s)}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-neutral-300 bg-[#0d121a] hover:bg-[#17202e] border border-[#242f40] rounded cursor-pointer"
+            >
+              Plantilla red base
             </button>
           </div>
         </div>
@@ -302,9 +345,18 @@ export const PlansView: React.FC<PlansViewProps> = ({
                       )}
                     </div>
                     <div className="text-xs text-neutral-500 mt-1 pl-6 tabular-nums">
-                      {p.vessel} · {p.season} · {stats.totalBodies} cuerpos ·{' '}
-                      {stats.totalFloats.toLocaleString('es-CL')} flot. ·{' '}
-                      {stats.totalLeads.toLocaleString('es-CL')} kg plomos
+                      {isNetPlan(p) ? (
+                        <>
+                          {p.vessel} · {p.season} · {stats.totalBodies} cuerpos ·{' '}
+                          {stats.totalFloats.toLocaleString('es-CL')} flot. ·{' '}
+                          {stats.totalLeads.toLocaleString('es-CL')} kg plomos
+                        </>
+                      ) : (
+                        <>
+                          {p.sourcePdfName ? `PDF: ${p.sourcePdfName}` : 'Dibujo CAD 2D'} ·{' '}
+                          {p.entities.length} objetos editables
+                        </>
+                      )}
                       {p.lastEditedByEmail && (
                         <span> · Última edición: {p.lastEditedByName || p.lastEditedByEmail}</span>
                       )}

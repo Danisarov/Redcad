@@ -104,7 +104,7 @@ async function createWindow() {
   const distDir = resolveDistDir();
   const iconPath = path.join(__dirname, 'icon.ico');
 
-  let targetUrl = process.env.ALIMAR_APP_URL || '';
+  let targetUrl = process.env.REDCAD_APP_URL || '';
   if (!targetUrl) {
     const started = await startLocalStaticServer(distDir);
     staticServer = started.server;
@@ -116,7 +116,7 @@ async function createWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    title: 'RedCAD — Diseño Técnico de Redes',
+    title: 'RedCAD — Editor Técnico CAD y Planos',
     backgroundColor: '#000000',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,

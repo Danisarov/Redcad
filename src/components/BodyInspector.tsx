@@ -1,11 +1,16 @@
 import React, {useEffect, useState} from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowLeft,
   ArrowRight,
   Copy,
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  Ruler,
+  Scissors,
   Trash2,
 } from 'lucide-react';
 import {
@@ -19,8 +24,12 @@ import {
   type ArmingPeriod,
   type CadEntity,
   type CadLayer,
+  type DimArrowStyle,
+  type DimMode,
+  type DimTextPos,
   type HatchPatternType,
   type LineStyleType,
+  type MeasureUnit,
   type NetBody,
   type NetZone,
   type PanelOrientation,
@@ -28,7 +37,9 @@ import {
 } from '../types/net';
 import {measureEntity} from '../utils/cadGeometry';
 import type {BillOfMaterials} from '../utils/materials';
+import {formatArea, formatLength} from '../utils/units';
 import {ColorPalettePicker} from './ColorPalettePicker';
+import {HatchPatternPicker} from './HatchPatternPicker';
 
 interface BodyInspectorProps {
   collapsed: boolean;
@@ -49,6 +60,13 @@ interface BodyInspectorProps {
   onDeleteSelection: (bodyIds: string[], entityIds: string[]) => void;
   onUpdateEntities: (ids: string[], patch: Partial<CadEntity>) => void;
   onOpenMaterialsView: () => void;
+  isNetDrawing: boolean;
+  measureUnit: MeasureUnit;
+  metersPerPx: number;
+  needsTemplateExplode?: boolean;
+  onExplodeTemplate?: () => void;
+  onExplodeSelected?: () => void;
+  onQuickDimensionEntity?: (entity: CadEntity) => void;
 }
 
 const inputCls =
@@ -74,20 +92,30 @@ export const BodyInspector: React.FC<BodyInspectorProps> = ({
   onDeleteSelection,
   onUpdateEntities,
   onOpenMaterialsView,
+  isNetDrawing,
+  measureUnit,
+  metersPerPx,
+  needsTemplateExplode,
+  onExplodeTemplate,
+  onExplodeSelected,
+  onQuickDimensionEntity,
 }) => {
   const [tab, setTab] = useState<'body' | 'properties' | 'materials'>('properties');
   const selectedEntity = selectedEntities[0] ?? null;
   const selectedIds = selectedEntities.map((e) => e.id);
+  const activeTab: 'body' | 'properties' | 'materials' = isNetDrawing ? tab : 'properties';
 
-  // Auto-focus Properties tab when selecting CAD drawing entities
+  // Auto-focus Properties tab when selecting CAD drawing entities or on non-net drawings
   useEffect(() => {
+    if (!isNetDrawing) {
+      setTab('properties');
+      return;
+    }
     if (selectedEntities.length > 0) {
       setTab('properties');
-    } else if (selectedBody && tab === 'properties') {
-      // keep user choice unless explicitly deselected
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedEntities.length, selectedEntity?.id]);
+  }, [selectedEntities.length, selectedEntity?.id, isNetDrawing]);
 
   if (collapsed) {
     return (
@@ -103,9 +131,11 @@ export const BodyInspector: React.FC<BodyInspectorProps> = ({
           className="text-[11px] font-mono text-neutral-500 mt-4 tracking-wider"
           style={{writingMode: 'vertical-rl'}}
         >
-          {selectedEntities.length + selectedBodyIds.length > 0
-            ? `${selectedEntities.length + selectedBodyIds.length} SEL.`
-            : `${bom.totalBodies} CUERPOS`}
+          {selectedEntities.length + (isNetDrawing ? selectedBodyIds.length : 0) > 0
+            ? `${selectedEntities.length + (isNetDrawing ? selectedBodyIds.length : 0)} SEL.`
+            : isNetDrawing
+              ? `${bom.totalBodies} CUERPOS`
+              : 'PROPIEDADES'}
         </div>
       </div>
     );
@@ -119,29 +149,33 @@ export const BodyInspector: React.FC<BodyInspectorProps> = ({
           <button
             onClick={() => setTab('properties')}
             className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-              tab === 'properties' ? 'bg-[#1b2432] text-sky-300' : 'text-neutral-400 hover:text-neutral-200'
+              activeTab === 'properties' ? 'bg-[#1b2432] text-sky-300' : 'text-neutral-400 hover:text-neutral-200'
             }`}
           >
             Propiedades
           </button>
-          <button
-            onClick={() => setTab('body')}
-            className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-              tab === 'body' ? 'bg-[#1b2432] text-sky-300' : 'text-neutral-400 hover:text-neutral-200'
-            }`}
-          >
-            Inspector
-          </button>
-          <button
-            onClick={() => setTab('materials')}
-            className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-              tab === 'materials'
-                ? 'bg-[#1b2432] text-sky-300'
-                : 'text-neutral-400 hover:text-neutral-200'
-            }`}
-          >
-            Resumen ({bom.totalBodies})
-          </button>
+          {isNetDrawing && (
+            <>
+              <button
+                onClick={() => setTab('body')}
+                className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'body' ? 'bg-[#1b2432] text-sky-300' : 'text-neutral-400 hover:text-neutral-200'
+                }`}
+              >
+                Inspector
+              </button>
+              <button
+                onClick={() => setTab('materials')}
+                className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'materials'
+                    ? 'bg-[#1b2432] text-sky-300'
+                    : 'text-neutral-400 hover:text-neutral-200'
+                }`}
+              >
+                Resumen ({bom.totalBodies})
+              </button>
+            </>
+          )}
         </div>
 
         <button
@@ -155,7 +189,21 @@ export const BodyInspector: React.FC<BodyInspectorProps> = ({
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
-        {tab === 'materials' ? (
+        {needsTemplateExplode && onExplodeTemplate && (
+          <div className="p-2.5 rounded bg-amber-500/10 border border-amber-500/35 space-y-2 text-[11px]">
+            <p className="text-amber-200 leading-snug">
+              Esta plantilla de red antigua tiene trazos agrupados. Conviértela para editar cada línea, color, texto y celda individualmente.
+            </p>
+            <button
+              type="button"
+              onClick={onExplodeTemplate}
+              className="w-full py-1.5 rounded bg-amber-400 text-neutral-950 font-semibold hover:bg-amber-300 cursor-pointer"
+            >
+              Convertir plantilla a editable
+            </button>
+          </div>
+        )}
+        {activeTab === 'materials' ? (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 pb-3 border-b border-[#1d232d]">
               <div>
@@ -266,9 +314,9 @@ export const BodyInspector: React.FC<BodyInspectorProps> = ({
               Ver cuadro completo de materiales
             </button>
           </div>
-        ) : tab === 'properties' ? (
+        ) : activeTab === 'properties' ? (
           selectedEntities.length === 0 ? (
-            selectedBodyIds.length > 0 ? (
+            isNetDrawing && selectedBodyIds.length > 0 ? (
               <div className="space-y-3.5">
                 <div className="flex items-center justify-between pb-2 border-b border-[#1d232d]">
                   <div>
@@ -321,18 +369,33 @@ export const BodyInspector: React.FC<BodyInspectorProps> = ({
             ) : (
               <div className="py-10 text-center space-y-2.5">
                 <p className="text-xs text-neutral-400 leading-relaxed">
-                  Selecciona una o varias líneas, figuras, achurados, textos o cuerpos de red (clic o recuadro) para ver propiedades o borrar con <kbd className="px-1 py-0.5 bg-[#141a24] border border-[#2a3444] rounded text-neutral-200 font-mono">Supr</kbd>.
+                  Selecciona una o varias líneas, figuras, achurados o textos (clic o recuadro) para ver propiedades o borrar con <kbd className="px-1 py-0.5 bg-[#141a24] border border-[#2a3444] rounded text-neutral-200 font-mono">Supr</kbd>.
+                </p>
+                <p className="text-[11px] text-neutral-500 leading-relaxed">
+                  Presiona <kbd className="px-1 py-0.5 bg-[#141a24] border border-[#2a3444] rounded text-neutral-200 font-mono">Esc</kbd> para quitar la selección o cancelar un comando.
                 </p>
               </div>
             )
           ) : (
             (() => {
-              const totalLenBz = selectedEntities.reduce((acc, e) => acc + measureEntity(e).lengthBz, 0);
-              const totalLenM = selectedEntities.reduce((acc, e) => acc + measureEntity(e).lengthM, 0);
               const totalLenPx = selectedEntities.reduce((acc, e) => acc + measureEntity(e).lengthPx, 0);
               const firstM = selectedEntity ? measureEntity(selectedEntity) : null;
               const colorMeta = selectedEntity ? findColorMeta(selectedEntity.color) : undefined;
               const lineStyleMeta = LINE_STYLES.find((s) => s.id === (selectedEntity?.lineStyle ?? 'solid'));
+              const canHaveFill = selectedEntities.some(
+                (e) =>
+                  e.type === 'rect' ||
+                  e.type === 'circle' ||
+                  e.type === 'ellipse' ||
+                  e.type === 'polygon' ||
+                  (e.type === 'polyline' && e.closed)
+              );
+              const canExplode = selectedEntities.some(
+                (e) =>
+                  e.type === 'polyline' ||
+                  e.type === 'rect' ||
+                  e.type === 'polygon'
+              );
 
               return (
                 <div className="space-y-3.5">
@@ -372,26 +435,80 @@ export const BodyInspector: React.FC<BodyInspectorProps> = ({
 
                   {/* Medidas y largo total */}
                   <div className="p-2.5 rounded bg-[#0c1118] border border-[#1d2635] space-y-1.5 text-xs">
-                    <div className="text-[10.5px] font-semibold text-sky-300 uppercase tracking-wide">Geometría</div>
+                    <div className="text-[10.5px] font-semibold text-sky-300 uppercase tracking-wide">
+                      Geometría ({measureUnit.toUpperCase()})
+                    </div>
                     <div className="flex justify-between">
-                      <span className="text-neutral-400">Largo total</span>
+                      <span className="text-neutral-400">Largo / Perímetro</span>
                       <span className="font-mono text-neutral-100 tabular-nums">
-                        {totalLenBz.toFixed(2)} Bz ({totalLenM.toFixed(2)} m)
+                        {formatLength(totalLenPx, measureUnit, metersPerPx)}
                       </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-neutral-400">Largo en plano</span>
-                      <span className="font-mono text-neutral-300 tabular-nums">{totalLenPx.toFixed(0)} px</span>
-                    </div>
-                    {selectedEntities.length === 1 && firstM?.areaBz2 !== undefined && (
+                    {selectedEntities.length === 1 && firstM?.areaPx2 !== undefined && (
                       <div className="flex justify-between">
                         <span className="text-neutral-400">Área</span>
                         <span className="font-mono text-emerald-300 tabular-nums">
-                          {firstM.areaBz2.toFixed(1)} Bz² ({(firstM.areaM2 ?? 0).toFixed(1)} m²)
+                          {formatArea(firstM.areaPx2, measureUnit, metersPerPx)}
+                        </span>
+                      </div>
+                    )}
+                    {selectedEntities.length === 1 && firstM?.radiusPx !== undefined && (
+                      <div className="flex justify-between">
+                        <span className="text-neutral-400">Radio</span>
+                        <span className="font-mono text-sky-200 tabular-nums">
+                          {formatLength(firstM.radiusPx, measureUnit, metersPerPx)}
+                        </span>
+                      </div>
+                    )}
+                    {selectedEntities.length === 1 && firstM?.diameterPx !== undefined && (
+                      <div className="flex justify-between">
+                        <span className="text-neutral-400">Diámetro</span>
+                        <span className="font-mono text-sky-200 tabular-nums">
+                          {formatLength(firstM.diameterPx, measureUnit, metersPerPx)}
+                        </span>
+                      </div>
+                    )}
+                    {selectedEntities.length === 1 && firstM?.angleDeg !== undefined && (
+                      <div className="flex justify-between">
+                        <span className="text-neutral-400">Ángulo</span>
+                        <span className="font-mono text-amber-200 tabular-nums">
+                          {firstM.angleDeg.toFixed(1)}°
                         </span>
                       </div>
                     )}
                   </div>
+
+                  {/* Quick actions: cerrar polilínea / descomponer */}
+                  {(selectedEntities.some((e) => e.type === 'polyline') || (canExplode && onExplodeSelected)) && (
+                    <div className="flex items-center gap-1.5">
+                      {selectedEntities.length === 1 && selectedEntity?.type === 'polyline' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateEntities(selectedIds, {closed: !selectedEntity.closed})
+                          }
+                          className={`flex-1 py-1 text-[11px] rounded border cursor-pointer ${
+                            selectedEntity.closed
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                              : 'bg-[#0e141f] border-[#242d3b] text-neutral-300 hover:text-white'
+                          }`}
+                        >
+                          {selectedEntity.closed ? 'Polilínea cerrada' : 'Cerrar polilínea'}
+                        </button>
+                      )}
+                      {canExplode && onExplodeSelected && (
+                        <button
+                          type="button"
+                          onClick={onExplodeSelected}
+                          className="flex-1 py-1 text-[11px] rounded border bg-[#0e141f] border-[#242d3b] text-neutral-200 hover:border-sky-400/50 hover:text-sky-200 flex items-center justify-center gap-1 cursor-pointer"
+                          title="Descomponer en líneas independientes (DP)"
+                        >
+                          <Scissors className="w-3 h-3" />
+                          Descomponer (DP)
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {/* Color y código */}
                   <div className="space-y-1.5">
@@ -484,30 +601,305 @@ export const BodyInspector: React.FC<BodyInspectorProps> = ({
                     </div>
                   </div>
 
-                  {/* Hatch Pattern selector */}
-                  {selectedEntities.some((e) => e.type === 'hatch') && (
-                    <div className="pt-2 border-t border-[#1d232d] space-y-1.5">
-                      <label className={labelCls}>Patrón de achurado</label>
-                      <select
-                        value={selectedEntity?.hatchPattern ?? 'diag45'}
-                        onChange={(e) =>
-                          onUpdateEntities(selectedIds, {hatchPattern: e.target.value as HatchPatternType})
+                  {/* Fill Color for closed shapes */}
+                  {canHaveFill && (
+                    <div className="pt-2 border-t border-[#1d232d] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <label className={labelCls}>Relleno interior</label>
+                        {selectedEntity?.fillColor && (
+                          <button
+                            type="button"
+                            onClick={() => onUpdateEntities(selectedIds, {fillColor: undefined})}
+                            className="text-[10px] text-neutral-400 hover:text-red-300 cursor-pointer"
+                          >
+                            Quitar relleno
+                          </button>
+                        )}
+                      </div>
+                      <ColorPalettePicker
+                        value={selectedEntity?.fillColor ?? '#1e293b'}
+                        onChange={(hex) =>
+                          onUpdateEntities(selectedIds, {
+                            fillColor: hex,
+                            fillOpacity: selectedEntity?.fillOpacity ?? 0.35,
+                          })
                         }
-                        className={inputCls.replace('font-mono', 'font-sans')}
-                      >
-                        {HATCH_PATTERNS.map((p) => (
-                          <option key={p.id} value={p.id}>{p.label}</option>
-                        ))}
-                      </select>
+                        fullWidth
+                      />
+                      {selectedEntity?.fillColor && (
+                        <div>
+                          <div className="flex justify-between text-[10px] text-neutral-400 mb-0.5">
+                            <span>Opacidad de relleno</span>
+                            <span className="font-mono text-neutral-200">
+                              {Math.round((selectedEntity.fillOpacity ?? 0.35) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.05}
+                            max={1}
+                            step={0.05}
+                            value={selectedEntity.fillOpacity ?? 0.35}
+                            onChange={(e) =>
+                              onUpdateEntities(selectedIds, {fillOpacity: Number(e.target.value)})
+                            }
+                            className="w-full accent-sky-400 cursor-pointer"
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
+
+                  {/* Hatch Pattern editor (EB) */}
+                  {selectedEntities.some((e) => e.type === 'hatch') && (
+                    <div className="pt-2 border-t border-[#1d232d] space-y-2.5">
+                      <div className="text-[11px] font-semibold text-neutral-200">
+                        Editar sombreado / achurado (EB)
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className={labelCls}>Textura / Patrón de trama</label>
+                          <span className="text-[9.5px] font-mono text-sky-400">
+                            {HATCH_PATTERNS.length} opciones
+                          </span>
+                        </div>
+                        <HatchPatternPicker
+                          value={selectedEntity?.hatchPattern ?? 'diag45'}
+                          color={selectedEntity?.color ?? '#38bdf8'}
+                          onChange={(pattern: HatchPatternType) =>
+                            onUpdateEntities(selectedIds, {hatchPattern: pattern})
+                          }
+                          variant="grid"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[10px] text-neutral-400 mb-0.5">
+                          <span>Escala de trama</span>
+                          <span className="font-mono text-neutral-200">
+                            {(selectedEntity?.hatchScale ?? 1).toFixed(1)}×
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={3}
+                          step={0.1}
+                          value={selectedEntity?.hatchScale ?? 1}
+                          onChange={(e) =>
+                            onUpdateEntities(selectedIds, {hatchScale: Number(e.target.value)})
+                          }
+                          className="w-full accent-sky-400 cursor-pointer"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[10px] text-neutral-400 mb-0.5">
+                          <span>Ángulo de trama</span>
+                          <span className="font-mono text-neutral-200">
+                            {selectedEntity?.hatchAngle ?? 0}°
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={180}
+                          step={5}
+                          value={selectedEntity?.hatchAngle ?? 0}
+                          onChange={(e) =>
+                            onUpdateEntities(selectedIds, {hatchAngle: Number(e.target.value)})
+                          }
+                          className="w-full accent-sky-400 cursor-pointer"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[10px] text-neutral-400 mb-0.5">
+                          <span>Opacidad</span>
+                          <span className="font-mono text-neutral-200">
+                            {Math.round((selectedEntity?.hatchOpacity ?? 0.85) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={1}
+                          step={0.05}
+                          value={selectedEntity?.hatchOpacity ?? 0.85}
+                          onChange={(e) =>
+                            onUpdateEntities(selectedIds, {hatchOpacity: Number(e.target.value)})
+                          }
+                          className="w-full accent-sky-400 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quick 1-click dimension button for selected line / rect / polyline / circle */}
+                  {selectedEntities.length === 1 &&
+                    selectedEntity &&
+                    onQuickDimensionEntity &&
+                    (selectedEntity.type === 'line' ||
+                      selectedEntity.type === 'rect' ||
+                      selectedEntity.type === 'polyline') && (
+                      <button
+                        type="button"
+                        onClick={() => onQuickDimensionEntity(selectedEntity)}
+                        className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 text-[11px] font-medium cursor-pointer"
+                      >
+                        <Ruler className="w-3.5 h-3.5" />
+                        Acotar trazo seleccionado
+                      </button>
+                    )}
+
+                  {/* AutoCAD Dimension Editor (DIMSTYLE per-entity) */}
+                  {selectedEntities.length === 1 &&
+                    selectedEntity &&
+                    selectedEntity.type === 'dimension' && (
+                      <div className="pt-2 border-t border-[#1d232d] space-y-2.5">
+                        <div className="text-[11px] font-semibold text-sky-300 flex items-center gap-1.5">
+                          <Ruler className="w-3.5 h-3.5" />
+                          Configuración de Cota (AutoCAD)
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className={labelCls}>Tipo de cota</label>
+                            <select
+                              value={selectedEntity.dimMode ?? 'aligned'}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimMode: e.target.value as DimMode})}
+                              className={inputCls}
+                            >
+                              <option value="aligned">Alineada</option>
+                              <option value="horizontal">Horizontal</option>
+                              <option value="vertical">Vertical</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className={labelCls}>Extremo / Flecha</label>
+                            <select
+                              value={selectedEntity.dimArrowStyle ?? 'arrow'}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimArrowStyle: e.target.value as DimArrowStyle})}
+                              className={inputCls}
+                            >
+                              <option value="arrow">Flecha</option>
+                              <option value="tick">Trazo oblicuo</option>
+                              <option value="dot">Punto</option>
+                              <option value="none">Ninguno</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className={labelCls}>Separación (px)</label>
+                            <input
+                              type="number"
+                              step={2}
+                              value={Math.round(selectedEntity.dimOffset ?? -26)}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimOffset: Number(e.target.value) || 0})}
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Posición texto</label>
+                            <select
+                              value={selectedEntity.dimTextPos ?? 'above'}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimTextPos: e.target.value as DimTextPos})}
+                              className={inputCls}
+                            >
+                              <option value="above">Arriba</option>
+                              <option value="center">Centrado</option>
+                              <option value="below">Debajo</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className={labelCls}>Flecha px</label>
+                            <input
+                              type="number"
+                              min={4}
+                              max={20}
+                              value={selectedEntity.dimArrowSize ?? 8}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimArrowSize: Math.max(4, Number(e.target.value) || 8)})}
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Texto px</label>
+                            <input
+                              type="number"
+                              min={6}
+                              max={28}
+                              value={selectedEntity.dimFontSize ?? 10}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimFontSize: Math.max(6, Number(e.target.value) || 10)})}
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Decim.</label>
+                            <select
+                              value={selectedEntity.dimPrecision ?? 2}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimPrecision: Number(e.target.value) as 0 | 1 | 2 | 3 | 4})}
+                              className={inputCls}
+                            >
+                              <option value={0}>0</option>
+                              <option value={1}>1</option>
+                              <option value={2}>2</option>
+                              <option value={3}>3</option>
+                              <option value={4}>4</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className={labelCls}>Prefijo (ej. L=)</label>
+                            <input
+                              type="text"
+                              value={selectedEntity.dimPrefix ?? ''}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimPrefix: e.target.value})}
+                              className={inputCls}
+                              placeholder="Ø, L=..."
+                            />
+                          </div>
+                          <div>
+                            <label className={labelCls}>Sufijo (ej. máx)</label>
+                            <input
+                              type="text"
+                              value={selectedEntity.dimSuffix ?? ''}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimSuffix: e.target.value})}
+                              className={inputCls}
+                              placeholder="±0.1..."
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <label className="flex items-center gap-1.5 text-neutral-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={selectedEntity.dimAutoText !== false}
+                              onChange={(e) => onUpdateEntities(selectedIds, {dimAutoText: e.target.checked})}
+                              className="accent-sky-400"
+                            />
+                            Medición automática
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateEntities(selectedIds, {dimOffset: -(selectedEntity.dimOffset ?? -26)})}
+                            className="text-sky-300 hover:text-sky-200 cursor-pointer"
+                          >
+                            Invertir lado
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                   {/* Rich text editor for text / leader / dimension / table */}
                   {selectedEntities.length === 1 &&
                     selectedEntity &&
                     (selectedEntity.type === 'text' ||
                       selectedEntity.type === 'leader' ||
-                      selectedEntity.type === 'dimension') && (
+                      (selectedEntity.type === 'dimension' && selectedEntity.dimAutoText === false)) && (
                       <div className="pt-2 border-t border-[#1d232d] space-y-2.5">
                         <div className="text-[11px] font-semibold text-neutral-200">Texto y tipografía</div>
                         <div>
@@ -600,6 +992,32 @@ export const BodyInspector: React.FC<BodyInspectorProps> = ({
                                 <option value="both">Subrayado arriba y abajo</option>
                               </select>
                             </div>
+
+                            {selectedEntity.type === 'text' && (
+                              <div className="flex items-center gap-1">
+                                {(
+                                  [
+                                    {id: 'left', icon: AlignLeft, title: 'Alinear a la izquierda'},
+                                    {id: 'center', icon: AlignCenter, title: 'Centrar'},
+                                    {id: 'right', icon: AlignRight, title: 'Alinear a la derecha'},
+                                  ] as const
+                                ).map(({id, icon: Icon, title}) => (
+                                  <button
+                                    key={id}
+                                    type="button"
+                                    title={title}
+                                    onClick={() => onUpdateEntities(selectedIds, {align: id})}
+                                    className={`flex-1 h-7 rounded border flex items-center justify-center cursor-pointer ${
+                                      (selectedEntity.align ?? 'left') === id
+                                        ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
+                                        : 'bg-black text-neutral-400 border-[#242d3b] hover:text-neutral-200'
+                                    }`}
+                                  >
+                                    <Icon className="w-3.5 h-3.5" />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                           </>
                         )}
                       </div>

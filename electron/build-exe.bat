@@ -1,14 +1,14 @@
 @echo off
 chcp 65001 >nul
 echo ======================================================
-echo   Alimar RedCAD — Generador de instalador Windows .exe
+echo   RedCAD — Generador de instalador Windows .exe
 echo ======================================================
 echo.
 
 cd /d "%~dp0.."
 
 echo [1/4] Instalando dependencias de la aplicacion web...
-call npm install
+call npm install --legacy-peer-deps
 if errorlevel 1 goto :error
 
 echo.
@@ -30,8 +30,8 @@ if errorlevel 1 goto :error
 echo.
 echo ======================================================
 echo   Listo! Revisa la carpeta "release\" en el proyecto:
-echo   - Instalador NSIS: Alimar-RedCAD-1.0.0-x64.exe
-echo   - Portable sin instalar: Alimar-RedCAD-Portable-1.0.0.exe
+echo   - Instalador NSIS: RedCAD-1.0.0-x64.exe
+echo   - Portable sin instalar: RedCAD-Portable-1.0.0.exe
 echo ======================================================
 pause
 exit /b 0

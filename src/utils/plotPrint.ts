@@ -4,7 +4,7 @@ import {
   isSafeImageDataUrl,
   type PlotSettings,
 } from '../types/plot';
-import type {NetPlan} from '../types/net';
+import {isNetPlan, type NetPlan} from '../types/net';
 import {computePlanLayout} from './layout';
 import {calculateBillOfMaterials} from './materials';
 
@@ -87,17 +87,25 @@ export async function printPlanWithPlotSettings(
     PLOT_FONT_FAMILIES.find((f) => f.id === settings.headerFontFamily) ??
     PLOT_FONT_FAMILIES[0];
 
+  const isNet = isNetPlan(plan);
+  const hasLegacyBodies = layout.bodies.length > 0 && !plan.bodiesConvertedToEntities;
+
   // Compute exact world bounding box matching PlotModal preview
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
 
-  if (layout.bodies.length > 0) {
+  if (hasLegacyBodies) {
     minX = 14;
     minY = 52;
     maxX = Math.max(layout.canvasWidth - 51, 614);
     maxY = layout.canvasHeight - 13;
+  } else if (plan.pdfBackgroundDataUrl && plan.showPdfBackground !== false) {
+    minX = 0;
+    minY = 0;
+    maxX = plan.pdfBackgroundWidth ?? 900;
+    maxY = plan.pdfBackgroundHeight ?? 650;
   }
   for (const ent of plan.entities) {
     for (const p of ent.points) {
@@ -123,7 +131,7 @@ export async function printPlanWithPlotSettings(
     maxX = 600;
     maxY = 350;
   }
-  const pad = layout.bodies.length > 0 ? 12 : 36;
+  const pad = hasLegacyBodies ? 12 : 28;
   const vbX = minX - pad;
   const vbY = minY - pad;
   const vbW = Math.max(120, maxX - minX + pad * 2);
@@ -182,11 +190,17 @@ export async function printPlanWithPlotSettings(
         </div>
         ${
           settings.showMetadataBox
-            ? `<div class="meta">
-                <div><strong>Cuerpos:</strong> ${bom.totalBodies} &nbsp;|&nbsp; <strong>Flot.:</strong> ${bom.totalFloats.toLocaleString('es-CL')}</div>
-                <div><strong>Plomos:</strong> ${bom.totalLeads.toLocaleString('es-CL')} kg &nbsp;|&nbsp; <strong>Escala:</strong> ${escapeHtml(settings.scaleMode === 'fit' ? 'Ajustada' : settings.scaleLabel)}</div>
-                <div><strong>Fecha:</strong> ${escapeHtml(plan.shipmentDate || new Date().toLocaleDateString('es-CL'))}</div>
-              </div>`
+            ? isNet
+              ? `<div class="meta">
+                  <div><strong>Cuerpos:</strong> ${bom.totalBodies} &nbsp;|&nbsp; <strong>Flot.:</strong> ${bom.totalFloats.toLocaleString('es-CL')}</div>
+                  <div><strong>Plomos:</strong> ${bom.totalLeads.toLocaleString('es-CL')} kg &nbsp;|&nbsp; <strong>Escala:</strong> ${escapeHtml(settings.scaleMode === 'fit' ? 'Ajustada' : settings.scaleLabel)}</div>
+                  <div><strong>Fecha:</strong> ${escapeHtml(plan.shipmentDate || new Date().toLocaleDateString('es-CL'))}</div>
+                </div>`
+              : `<div class="meta">
+                  <div><strong>Plano:</strong> ${escapeHtml((plan.name || 'Dibujo').slice(0, 32))}</div>
+                  <div><strong>Elementos:</strong> ${plan.entities.length} &nbsp;|&nbsp; <strong>Unid.:</strong> ${escapeHtml((plan.measureUnit ?? 'm').toUpperCase())}</div>
+                  <div><strong>Escala:</strong> ${escapeHtml(settings.scaleMode === 'fit' ? 'Ajustada' : settings.scaleLabel)} &nbsp;|&nbsp; <strong>Fecha:</strong> ${escapeHtml(plan.shipmentDate || new Date().toLocaleDateString('es-CL'))}</div>
+                </div>`
             : ''
         }
       </header>`

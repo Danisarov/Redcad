@@ -1,5 +1,5 @@
 import jsPDF from 'jspdf';
-import {ERA_PALETTES, LINE_STYLES, type NetPlan} from '../types/net';
+import {ERA_PALETTES, LINE_STYLES, isNetPlan, type NetPlan} from '../types/net';
 import {
   createDefaultPlotSettings,
   getPaperDimensionsMm,
@@ -7,6 +7,7 @@ import {
   type PlotColorMode,
   type PlotSettings,
 } from '../types/plot';
+import {computeDimensionGeometry, formatDimensionLabel} from './dimGeometry';
 import {computePlanLayout, lerpBottomY} from './layout';
 import {calculateBillOfMaterials} from './materials';
 
@@ -85,8 +86,10 @@ export async function exportPlanToPDF(
     format: [pageW, pageH],
   });
 
+  const isNet = isNetPlan(plan);
   const bom = calculateBillOfMaterials(plan);
   const layout = computePlanLayout(plan);
+  const hasLegacyBodies = layout.bodies.length > 0 && !plan.bodiesConvertedToEntities;
 
   // White crisp blueprint paper
   doc.setFillColor(255, 255, 255);
@@ -166,13 +169,23 @@ export async function exportPlanToPDF(
       doc.setTextColor(15, 23, 42);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(Math.min(8, Math.max(6, boxW * 0.066)));
-      doc.text(`Cuerpos: ${bom.totalBodies}  |  Flot.: ${bom.totalFloats.toLocaleString('es-CL')}`, metaX + 3, margin + 8.5);
-      doc.text(`Plomos: ${bom.totalLeads.toLocaleString('es-CL')} kg  |  LTE: ${bom.totalLte}`, metaX + 3, margin + 13.5);
-      doc.text(
-        `Fecha: ${plan.shipmentDate || '-'}  |  Escala: ${settings.scaleMode === 'fit' ? 'Ajustada' : settings.scaleLabel}`,
-        metaX + 3,
-        margin + 18.5
-      );
+      if (isNet) {
+        doc.text(`Cuerpos: ${bom.totalBodies}  |  Flot.: ${bom.totalFloats.toLocaleString('es-CL')}`, metaX + 3, margin + 8.5);
+        doc.text(`Plomos: ${bom.totalLeads.toLocaleString('es-CL')} kg  |  LTE: ${bom.totalLte}`, metaX + 3, margin + 13.5);
+        doc.text(
+          `Fecha: ${plan.shipmentDate || '-'}  |  Escala: ${settings.scaleMode === 'fit' ? 'Ajustada' : settings.scaleLabel}`,
+          metaX + 3,
+          margin + 18.5
+        );
+      } else {
+        doc.text(`Plano: ${(plan.name || 'Dibujo').slice(0, 32)}`, metaX + 3, margin + 8.5);
+        doc.text(`Elementos: ${plan.entities.length}  |  Unid.: ${(plan.measureUnit ?? 'm').toUpperCase()}`, metaX + 3, margin + 13.5);
+        doc.text(
+          `Fecha: ${plan.shipmentDate || new Date().toLocaleDateString('es-CL')}  |  Escala: ${settings.scaleMode === 'fit' ? 'Ajustada' : settings.scaleLabel}`,
+          metaX + 3,
+          margin + 18.5
+        );
+      }
     }
 
     headerBottomY = margin + headerH;
@@ -192,17 +205,39 @@ export async function exportPlanToPDF(
   let worldRight = Math.max(layout.canvasWidth - 51, 614);
   let worldBottom = layout.canvasHeight - 13;
 
-  if (layout.bodies.length === 0) {
+  if (!hasLegacyBodies) {
     worldLeft = Infinity;
     worldTop = Infinity;
     worldRight = -Infinity;
     worldBottom = -Infinity;
+    if (plan.pdfBackgroundDataUrl && plan.showPdfBackground !== false) {
+      const pw = plan.pdfBackgroundWidth ?? 900;
+      const ph = plan.pdfBackgroundHeight ?? 650;
+      worldLeft = Math.min(worldLeft, 0);
+      worldTop = Math.min(worldTop, 0);
+      worldRight = Math.max(worldRight, pw);
+      worldBottom = Math.max(worldBottom, ph);
+    }
     for (const ent of plan.entities) {
       for (const p of ent.points) {
         if (p.x < worldLeft) worldLeft = p.x;
         if (p.y < worldTop) worldTop = p.y;
         if (p.x > worldRight) worldRight = p.x;
         if (p.y > worldBottom) worldBottom = p.y;
+      }
+      if (ent.type === 'circle' && ent.points.length >= 2) {
+        const rad = Math.hypot(ent.points[1].x - ent.points[0].x, ent.points[1].y - ent.points[0].y);
+        worldLeft = Math.min(worldLeft, ent.points[0].x - rad);
+        worldRight = Math.max(worldRight, ent.points[0].x + rad);
+        worldTop = Math.min(worldTop, ent.points[0].y - rad);
+        worldBottom = Math.max(worldBottom, ent.points[0].y + rad);
+      }
+      if (ent.type === 'hatch' && ent.hatchCenter && ent.hatchRx) {
+        const ry = ent.hatchRy ?? ent.hatchRx;
+        worldLeft = Math.min(worldLeft, ent.hatchCenter.x - ent.hatchRx);
+        worldRight = Math.max(worldRight, ent.hatchCenter.x + ent.hatchRx);
+        worldTop = Math.min(worldTop, ent.hatchCenter.y - ry);
+        worldBottom = Math.max(worldBottom, ent.hatchCenter.y + ry);
       }
     }
     if (!Number.isFinite(worldLeft)) {
@@ -211,10 +246,10 @@ export async function exportPlanToPDF(
       worldRight = 600;
       worldBottom = 350;
     } else {
-      worldLeft -= 36;
-      worldTop -= 36;
-      worldRight += 36;
-      worldBottom += 36;
+      worldLeft -= 28;
+      worldTop -= 28;
+      worldRight += 28;
+      worldBottom += 28;
     }
   }
 
@@ -238,8 +273,30 @@ export async function exportPlanToPDF(
   const ty = (wy: number) => offsetY + wy * scale;
   const ts = (wl: number) => wl * scale;
 
-  // --- Era Legend & Net Tables (only when bodies exist) ---
-  if (layout.bodies.length > 0) {
+  // --- Optional imported PDF background raster ---
+  if (
+    plan.pdfBackgroundDataUrl &&
+    plan.showPdfBackground !== false &&
+    isSafeImageDataUrl(plan.pdfBackgroundDataUrl)
+  ) {
+    const bgW = plan.pdfBackgroundWidth ?? 900;
+    const bgH = plan.pdfBackgroundHeight ?? 650;
+    try {
+      doc.addImage(
+        plan.pdfBackgroundDataUrl,
+        plan.pdfBackgroundDataUrl.includes('image/jpeg') ? 'JPEG' : 'PNG',
+        tx(0),
+        ty(0),
+        ts(bgW),
+        ts(bgH)
+      );
+    } catch {
+      // Ignore background image decode error
+    }
+  }
+
+  // --- Era Legend & Net Tables (only for legacy non-exploded net bodies) ---
+  if (hasLegacyBodies) {
     const legX = tx(26);
     const legW = ts(112);
     const eras: Array<{key: '2025-2023' | '2022-2020' | 'antiguo'; y: number}> = [
@@ -338,8 +395,8 @@ export async function exportPlanToPDF(
     {label: 'D.V', h: 18},
   ];
 
-  // --- Draw each Cuerpo column & trapezoidal net section ---
-  for (const cb of layout.bodies) {
+  // --- Draw each Cuerpo column & trapezoidal net section (only if legacy non-exploded) ---
+  for (const cb of hasLegacyBodies ? layout.bodies : []) {
     const b = cb.body;
     const pal = ERA_PALETTES[b.era];
 
@@ -581,7 +638,7 @@ export async function exportPlanToPDF(
   }
 
   // Final right edge depth label & PLANO C vertical label
-  if (layout.bodies.length > 0) {
+  if (hasLegacyBodies) {
     const last = layout.bodies[layout.bodies.length - 1];
     doc.setTextColor(185, 28, 28);
     doc.setFont('helvetica', 'bold');
@@ -607,6 +664,29 @@ export async function exportPlanToPDF(
     const lsMeta = LINE_STYLES.find((s) => s.id === (ent.lineStyle ?? 'solid'));
     doc.setLineDashPattern(lsMeta?.pdfDash ?? [], 0);
 
+    const applyFillIfAny = () => {
+      if (!ent.fillColor || ent.fillColor === 'transparent' || ent.fillColor === 'none') return false;
+      const fillRgb = applyColorMode(hexToRgb(ent.fillColor), cm, true);
+      doc.setFillColor(...fillRgb);
+      return true;
+    };
+
+    const drawWithOptionalFill = (op: () => void, closePoly = false) => {
+      const hasFill = applyFillIfAny();
+      const opacity = ent.fillOpacity ?? 1;
+      if (hasFill && opacity < 0.99 && opacity > 0) {
+        doc.saveGraphicsState();
+        doc.setGState(
+          new (doc as unknown as {GState: new (opts: {opacity: number}) => unknown}).GState({opacity})
+        );
+        op();
+        doc.restoreGraphicsState();
+        void closePoly;
+      } else {
+        op();
+      }
+    };
+
     if (ent.type === 'line' && ent.points.length >= 2) {
       doc.line(
         tx(ent.points[0].x),
@@ -615,82 +695,335 @@ export async function exportPlanToPDF(
         ty(ent.points[1].y)
       );
     } else if (ent.type === 'polyline' && ent.points.length >= 2) {
-      for (let i = 0; i < ent.points.length - 1; i++) {
-        doc.line(
-          tx(ent.points[i].x),
-          ty(ent.points[i].y),
-          tx(ent.points[i + 1].x),
-          ty(ent.points[i + 1].y)
-        );
+      const hasFill = Boolean(ent.closed && ent.fillColor && ent.fillColor !== 'transparent' && ent.fillColor !== 'none');
+      if (ent.closed && ent.points.length >= 3) {
+        const deltas: Array<[number, number]> = [];
+        for (let i = 1; i < ent.points.length; i++) {
+          deltas.push([
+            ts(ent.points[i].x - ent.points[i - 1].x),
+            ts(ent.points[i].y - ent.points[i - 1].y),
+          ]);
+        }
+        if (hasFill) {
+          drawWithOptionalFill(() => {
+            doc.lines(deltas, tx(ent.points[0].x), ty(ent.points[0].y), [1, 1], 'FD', true);
+          }, true);
+        } else {
+          doc.lines(deltas, tx(ent.points[0].x), ty(ent.points[0].y), [1, 1], 'S', true);
+        }
+      } else {
+        for (let i = 0; i < ent.points.length - 1; i++) {
+          doc.line(
+            tx(ent.points[i].x),
+            ty(ent.points[i].y),
+            tx(ent.points[i + 1].x),
+            ty(ent.points[i + 1].y)
+          );
+        }
       }
-    } else if ((ent.type === 'rect' || ent.type === 'hatch') && ent.points.length >= 2) {
+    } else if (ent.type === 'hatch') {
+      const hShape = ent.hatchShape ?? 'rect';
+      // Build exact polygon approximation for analytical line clipping
+      let clipPoly: Array<{x: number; y: number}> = [];
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+
+      if (hShape === 'circle' && ent.hatchCenter && ent.hatchRx) {
+        const cx = ent.hatchCenter.x;
+        const cy = ent.hatchCenter.y;
+        const r = Math.max(2, ent.hatchRx);
+        const segs = 40;
+        for (let i = 0; i < segs; i++) {
+          const a = (i * Math.PI * 2) / segs;
+          clipPoly.push({x: cx + r * Math.cos(a), y: cy + r * Math.sin(a)});
+        }
+        minX = cx - r;
+        maxX = cx + r;
+        minY = cy - r;
+        maxY = cy + r;
+      } else if (hShape === 'ellipse' && ent.hatchCenter && ent.hatchRx && ent.hatchRy) {
+        const cx = ent.hatchCenter.x;
+        const cy = ent.hatchCenter.y;
+        const rx = Math.max(2, ent.hatchRx);
+        const ry = Math.max(2, ent.hatchRy);
+        const segs = 40;
+        for (let i = 0; i < segs; i++) {
+          const a = (i * Math.PI * 2) / segs;
+          clipPoly.push({x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a)});
+        }
+        minX = cx - rx;
+        maxX = cx + rx;
+        minY = cy - ry;
+        maxY = cy + ry;
+      } else if (hShape === 'polygon' && ent.points.length >= 3) {
+        clipPoly = ent.points;
+        for (const p of clipPoly) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+      } else if (ent.points.length >= 2) {
+        const rx1 = Math.min(ent.points[0].x, ent.points[1].x);
+        const ry1 = Math.min(ent.points[0].y, ent.points[1].y);
+        const rx2 = Math.max(ent.points[0].x, ent.points[1].x);
+        const ry2 = Math.max(ent.points[0].y, ent.points[1].y);
+        clipPoly = [
+          {x: rx1, y: ry1},
+          {x: rx2, y: ry1},
+          {x: rx2, y: ry2},
+          {x: rx1, y: ry2},
+        ];
+        minX = rx1;
+        minY = ry1;
+        maxX = rx2;
+        maxY = ry2;
+      }
+
+      if (clipPoly.length >= 3) {
+        const pat = ent.hatchPattern ?? 'diag45';
+        const step = Math.max(4, 10 * (ent.hatchScale ?? 1));
+        doc.setLineDashPattern([], 0);
+
+        const drawClippedLine = (ax: number, ay: number, bx: number, by: number) => {
+          const dx = bx - ax;
+          const dy = by - ay;
+          const tsList: number[] = [];
+          for (let i = 0; i < clipPoly.length; i++) {
+            const p1 = clipPoly[i];
+            const p2 = clipPoly[(i + 1) % clipPoly.length];
+            const sx = p2.x - p1.x;
+            const sy = p2.y - p1.y;
+            const denom = dx * sy - dy * sx;
+            if (Math.abs(denom) < 1e-9) continue;
+            const t = ((p1.x - ax) * sy - (p1.y - ay) * sx) / denom;
+            const u = ((p1.x - ax) * dy - (p1.y - ay) * dx) / denom;
+            if (t >= 0 && t <= 1 && u >= 0 && u <= 1) tsList.push(t);
+          }
+          if (tsList.length < 2) return;
+          tsList.sort((m, n) => m - n);
+          for (let k = 0; k + 1 < tsList.length; k += 2) {
+            const t0 = tsList[k];
+            const t1 = tsList[k + 1];
+            if (t1 - t0 < 1e-5) continue;
+            doc.line(
+              tx(ax + dx * t0),
+              ty(ay + dy * t0),
+              tx(ax + dx * t1),
+              ty(ay + dy * t1)
+            );
+          }
+        };
+
+        const pointInPoly = (px: number, py: number) => {
+          let inside = false;
+          for (let i = 0, j = clipPoly.length - 1; i < clipPoly.length; j = i++) {
+            const xi = clipPoly[i].x;
+            const yi = clipPoly[i].y;
+            const xj = clipPoly[j].x;
+            const yj = clipPoly[j].y;
+            if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi) {
+              inside = !inside;
+            }
+          }
+          return inside;
+        };
+
+        const w = maxX - minX;
+        const h = maxY - minY;
+        const pad = Math.max(w, h) + step * 2;
+
+        // Solid fill (or faint base fill for concrete/solid)
+        if (pat === 'solid') {
+          doc.saveGraphicsState();
+          doc.setGState(
+            new (doc as unknown as {GState: new (opts: {opacity: number}) => unknown}).GState({
+              opacity: ent.hatchOpacity ?? 0.25,
+            })
+          );
+          if (hShape === 'circle' && ent.hatchCenter && ent.hatchRx) {
+            doc.circle(tx(ent.hatchCenter.x), ty(ent.hatchCenter.y), ts(ent.hatchRx), 'F');
+          } else if (hShape === 'ellipse' && ent.hatchCenter && ent.hatchRx && ent.hatchRy) {
+            doc.ellipse(tx(ent.hatchCenter.x), ty(ent.hatchCenter.y), ts(ent.hatchRx), ts(ent.hatchRy), 'F');
+          } else {
+            const deltas: Array<[number, number]> = [];
+            for (let i = 1; i < clipPoly.length; i++) {
+              deltas.push([ts(clipPoly[i].x - clipPoly[i - 1].x), ts(clipPoly[i].y - clipPoly[i - 1].y)]);
+            }
+            doc.lines(deltas, tx(clipPoly[0].x), ty(clipPoly[0].y), [1, 1], 'F', true);
+          }
+          doc.restoreGraphicsState();
+        } else {
+          if (pat === 'diag45' || pat === 'mesh' || pat === 'ansi32' || pat === 'steel') {
+            for (let d = -step; d < w + h + step; d += step) {
+              drawClippedLine(minX + d, minY - pad, minX + d - (h + pad * 2), minY + h + pad);
+              if (pat === 'ansi32') {
+                drawClippedLine(minX + d + step * 0.28, minY - pad, minX + d + step * 0.28 - (h + pad * 2), minY + h + pad);
+              }
+              if (pat === 'steel') {
+                doc.setLineDashPattern([1.8, 1.2], 0);
+                drawClippedLine(minX + d + step * 0.5, minY - pad, minX + d + step * 0.5 - (h + pad * 2), minY + h + pad);
+                doc.setLineDashPattern([], 0);
+              }
+            }
+          }
+          if (pat === 'diag135' || pat === 'mesh') {
+            for (let d = -step; d < w + h + step; d += step) {
+              drawClippedLine(minX + d - pad, minY - pad, minX + d + h + pad, minY + h + pad);
+            }
+          }
+          if (pat === 'horizontal' || pat === 'cross' || pat === 'brick' || pat === 'hex' || pat === 'tiles') {
+            for (let y = minY + step * 0.5; y < maxY; y += step) {
+              drawClippedLine(minX - 2, y, maxX + 2, y);
+            }
+          }
+          if (pat === 'vertical' || pat === 'cross' || pat === 'tiles') {
+            for (let x = minX + step * 0.5; x < maxX; x += step) {
+              drawClippedLine(x, minY - 2, x, maxY + 2);
+            }
+          }
+          if (pat === 'brick') {
+            let rowIdx = 0;
+            for (let y = minY + step * 0.5; y < maxY; y += step) {
+              const offset = rowIdx % 2 === 0 ? 0 : step;
+              for (let x = minX + offset; x < maxX; x += step * 2) {
+                drawClippedLine(x, y, x, Math.min(maxY, y + step));
+              }
+              rowIdx++;
+            }
+          }
+          if (pat === 'dots' || pat === 'concrete' || pat === 'gravel') {
+            for (let x = minX + step * 0.5; x < maxX; x += step) {
+              for (let y = minY + step * 0.5; y < maxY; y += step) {
+                if (pointInPoly(x, y)) {
+                  if (pat === 'gravel') {
+                    doc.rect(tx(x - 1.2), ty(y - 0.9), ts(2.4), ts(1.8), 'S');
+                  } else {
+                    doc.circle(tx(x), ty(y), pat === 'concrete' ? 0.45 : 0.35, 'F');
+                  }
+                }
+              }
+            }
+          }
+          if (pat === 'wood' || pat === 'waves') {
+            const amp = pat === 'waves' ? step * 0.2 : step * 0.12;
+            const segW = Math.max(4, step * 0.6);
+            for (let y = minY + step * 0.5; y < maxY; y += step * 0.75) {
+              for (let x = minX; x < maxX; x += segW) {
+                const y1 = y + Math.sin(x * 0.12) * amp;
+                const y2 = y + Math.sin((x + segW) * 0.12) * amp;
+                if (pointInPoly(x + segW * 0.5, (y1 + y2) * 0.5)) {
+                  doc.line(tx(x), ty(y1), tx(x + segW), ty(y2));
+                }
+              }
+            }
+          }
+          if (pat === 'chevron') {
+            const cw = step * 1.2;
+            for (let y = minY; y < maxY + step; y += step * 0.8) {
+              for (let x = minX; x < maxX; x += cw) {
+                drawClippedLine(x, y + step * 0.35, x + cw * 0.5, y);
+                drawClippedLine(x + cw * 0.5, y, x + cw, y + step * 0.35);
+              }
+            }
+          }
+          if (pat === 'grass') {
+            for (let x = minX + step * 0.5; x < maxX; x += step) {
+              for (let y = minY + step * 0.6; y < maxY; y += step) {
+                if (pointInPoly(x, y)) {
+                  doc.line(tx(x), ty(y + 1.5), tx(x), ty(y - 2.2));
+                  doc.line(tx(x), ty(y), tx(x - 1.6), ty(y - 1.6));
+                  doc.line(tx(x), ty(y), tx(x + 1.6), ty(y - 1.6));
+                }
+              }
+            }
+          }
+          if (pat === 'stars') {
+            for (let x = minX + step * 0.5; x < maxX; x += step) {
+              for (let y = minY + step * 0.5; y < maxY; y += step) {
+                if (pointInPoly(x, y)) {
+                  doc.line(tx(x - 1.8), ty(y), tx(x + 1.8), ty(y));
+                  doc.line(tx(x), ty(y - 1.8), tx(x), ty(y + 1.8));
+                  doc.line(tx(x - 1.3), ty(y - 1.3), tx(x + 1.3), ty(y + 1.3));
+                  doc.line(tx(x + 1.3), ty(y - 1.3), tx(x - 1.3), ty(y + 1.3));
+                }
+              }
+            }
+          }
+          if (pat === 'hex') {
+            for (let x = minX + step * 0.5; x < maxX; x += step * 1.4) {
+              drawClippedLine(x, minY - 2, x, maxY + 2);
+            }
+          }
+        }
+
+        // Draw exact crisp outline
+        if (hShape === 'circle' && ent.hatchCenter && ent.hatchRx) {
+          doc.circle(tx(ent.hatchCenter.x), ty(ent.hatchCenter.y), ts(ent.hatchRx), 'S');
+        } else if (hShape === 'ellipse' && ent.hatchCenter && ent.hatchRx && ent.hatchRy) {
+          doc.ellipse(tx(ent.hatchCenter.x), ty(ent.hatchCenter.y), ts(ent.hatchRx), ts(ent.hatchRy), 'S');
+        } else {
+          const deltas: Array<[number, number]> = [];
+          for (let i = 1; i < clipPoly.length; i++) {
+            deltas.push([ts(clipPoly[i].x - clipPoly[i - 1].x), ts(clipPoly[i].y - clipPoly[i - 1].y)]);
+          }
+          doc.lines(deltas, tx(clipPoly[0].x), ty(clipPoly[0].y), [1, 1], 'S', true);
+        }
+      }
+    } else if (ent.type === 'rect' && ent.points.length >= 2) {
       const x1 = Math.min(ent.points[0].x, ent.points[1].x);
       const y1 = Math.min(ent.points[0].y, ent.points[1].y);
       const w = Math.abs(ent.points[1].x - ent.points[0].x);
       const h = Math.abs(ent.points[1].y - ent.points[0].y);
-      doc.rect(tx(x1), ty(y1), ts(w), ts(h), 'S');
-      if (ent.type === 'hatch') {
-        const pat = ent.hatchPattern ?? 'diag45';
-        const step = 12;
-        doc.setLineDashPattern([], 0);
-        if (pat === 'diag45' || pat === 'mesh') {
-          for (let d = 0; d < w + h; d += step) {
-            doc.line(tx(x1 + Math.min(d, w)), ty(y1 + Math.max(0, d - w)), tx(x1 + Math.max(0, d - h)), ty(y1 + Math.min(d, h)));
-          }
-        }
-        if (pat === 'diag135' || pat === 'mesh') {
-          for (let d = 0; d < w + h; d += step) {
-            doc.line(tx(x1 + Math.max(0, w - d)), ty(y1 + Math.max(0, d - w)), tx(x1 + Math.min(w, w - (d - h))), ty(y1 + Math.min(d, h)));
-          }
-        }
-        if (pat === 'horizontal' || pat === 'cross') {
-          for (let dy = step; dy < h; dy += step) {
-            doc.line(tx(x1), ty(y1 + dy), tx(x1 + w), ty(y1 + dy));
-          }
-        }
-        if (pat === 'vertical' || pat === 'cross') {
-          for (let dx = step; dx < w; dx += step) {
-            doc.line(tx(x1 + dx), ty(y1), tx(x1 + dx), ty(y1 + h));
-          }
-        }
-        if (pat === 'dots') {
-          for (let dx = 8; dx < w; dx += 12) {
-            for (let dy = 8; dy < h; dy += 12) {
-              doc.circle(tx(x1 + dx), ty(y1 + dy), 0.35, 'F');
-            }
-          }
-        }
-        if (pat === 'solid') {
-          doc.saveGraphicsState();
-          doc.setGState(new (doc as unknown as {GState: new (opts: {opacity: number}) => unknown}).GState({opacity: 0.22}));
-          doc.rect(tx(x1), ty(y1), ts(w), ts(h), 'F');
-          doc.restoreGraphicsState();
-        }
+      if (applyFillIfAny()) {
+        drawWithOptionalFill(() => doc.rect(tx(x1), ty(y1), ts(w), ts(h), 'FD'));
+      } else {
+        doc.rect(tx(x1), ty(y1), ts(w), ts(h), 'S');
       }
     } else if (ent.type === 'circle' && ent.points.length >= 2) {
       const rad = Math.hypot(ent.points[1].x - ent.points[0].x, ent.points[1].y - ent.points[0].y);
-      doc.circle(tx(ent.points[0].x), ty(ent.points[0].y), ts(rad), 'S');
+      if (applyFillIfAny()) {
+        drawWithOptionalFill(() => doc.circle(tx(ent.points[0].x), ty(ent.points[0].y), ts(rad), 'FD'));
+      } else {
+        doc.circle(tx(ent.points[0].x), ty(ent.points[0].y), ts(rad), 'S');
+      }
     } else if (ent.type === 'ellipse' && ent.points.length >= 2) {
       const cx = (ent.points[0].x + ent.points[1].x) / 2;
       const cy = (ent.points[0].y + ent.points[1].y) / 2;
       const rx = Math.abs(ent.points[1].x - ent.points[0].x) / 2;
       const ry = Math.abs(ent.points[1].y - ent.points[0].y) / 2;
-      doc.ellipse(tx(cx), ty(cy), ts(rx), ts(ry), 'S');
+      if (applyFillIfAny()) {
+        drawWithOptionalFill(() => doc.ellipse(tx(cx), ty(cy), ts(rx), ts(ry), 'FD'));
+      } else {
+        doc.ellipse(tx(cx), ty(cy), ts(rx), ts(ry), 'S');
+      }
     } else if (ent.type === 'polygon' && ent.points.length >= 2) {
       const sides = ent.polygonSides ?? 6;
       const cx = ent.points[0].x;
       const cy = ent.points[0].y;
       const rad = Math.hypot(ent.points[1].x - cx, ent.points[1].y - cy);
       const start = Math.atan2(ent.points[1].y - cy, ent.points[1].x - cx);
+      const verts: Array<{x: number; y: number}> = [];
       for (let i = 0; i < sides; i++) {
-        const a1 = start + (i * Math.PI * 2) / sides;
-        const a2 = start + ((i + 1) * Math.PI * 2) / sides;
-        doc.line(
-          tx(cx + rad * Math.cos(a1)),
-          ty(cy + rad * Math.sin(a1)),
-          tx(cx + rad * Math.cos(a2)),
-          ty(cy + rad * Math.sin(a2))
-        );
+        const a = start + (i * Math.PI * 2) / sides;
+        verts.push({x: cx + rad * Math.cos(a), y: cy + rad * Math.sin(a)});
+      }
+      if (applyFillIfAny()) {
+        const deltas: Array<[number, number]> = [];
+        for (let i = 1; i < verts.length; i++) {
+          deltas.push([ts(verts[i].x - verts[i - 1].x), ts(verts[i].y - verts[i - 1].y)]);
+        }
+        drawWithOptionalFill(() => {
+          doc.lines(deltas, tx(verts[0].x), ty(verts[0].y), [1, 1], 'FD', true);
+        }, true);
+      } else {
+        for (let i = 0; i < sides; i++) {
+          const p1 = verts[i];
+          const p2 = verts[(i + 1) % sides];
+          doc.line(tx(p1.x), ty(p1.y), tx(p2.x), ty(p2.y));
+        }
       }
     } else if (ent.type === 'arc' && ent.points.length >= 3) {
       const [p1, p2, ctrl] = ent.points;
@@ -735,32 +1068,95 @@ export async function exportPlanToPDF(
       const bold = (ent.fontWeight ?? 'bold') === 'bold';
       const italic = ent.fontStyle === 'italic';
       const style = bold && italic ? 'bolditalic' : bold ? 'bold' : italic ? 'italic' : 'normal';
-      const fs = Math.max(5, ts(ent.fontSize ?? 14));
+      const fs = Math.max(3.2, ts(ent.fontSize ?? 14));
       doc.setFont(family, style);
       doc.setFontSize(fs);
       const px = tx(ent.points[0].x);
       const py = ty(ent.points[0].y);
-      doc.text(ent.text, px, py);
-      const dec = ent.textDecoration ?? 'none';
-      if (dec !== 'none') {
-        doc.setLineDashPattern([], 0);
-        const tw = doc.getTextWidth(ent.text);
-        if (dec === 'underline' || dec === 'both') {
-          doc.line(px, py + fs * 0.1, px + tw, py + fs * 0.1);
+      const lines = ent.text.split('\n');
+      const align = ent.align ?? 'left';
+      const lineStep = fs * 0.44;
+      lines.forEach((ln, idx) => {
+        const ly = py + idx * lineStep;
+        doc.text(ln, px, ly, {
+          align,
+          angle: ent.rotation ? -ent.rotation : 0,
+        });
+        const dec = ent.textDecoration ?? 'none';
+        if (dec !== 'none' && ln.length > 0) {
+          doc.setLineDashPattern([], 0);
+          const tw = doc.getTextWidth(ln);
+          const startX = align === 'center' ? px - tw / 2 : align === 'right' ? px - tw : px;
+          if (dec === 'underline' || dec === 'both') {
+            doc.line(startX, ly + fs * 0.1, startX + tw, ly + fs * 0.1);
+          }
+          if (dec === 'overline' || dec === 'both') {
+            doc.line(startX, ly - fs * 0.34, startX + tw, ly - fs * 0.34);
+          }
         }
-        if (dec === 'overline' || dec === 'both') {
-          doc.line(px, py - fs * 0.34, px + tw, py - fs * 0.34);
-        }
-      }
+      });
     } else if (ent.type === 'dimension' && ent.points.length >= 2) {
-      const p1 = ent.points[0];
-      const p2 = ent.points[1];
-      doc.line(tx(p1.x), ty(p1.y), tx(p2.x), ty(p2.y));
-      const label = ent.text ?? '';
+      const [p1, p2] = ent.points;
+      const g = computeDimensionGeometry(p1, p2, {
+        mode: ent.dimMode ?? 'aligned',
+        offset: ent.dimOffset ?? -26,
+        extGap: ent.dimExtGap ?? 2,
+        extOvershoot: ent.dimExtOvershoot ?? 5,
+        textPos: ent.dimTextPos ?? 'above',
+        fontSize: ent.dimFontSize ?? 10,
+      });
+      const prevLw = doc.getLineWidth();
+      doc.setLineWidth(Math.max(0.12, prevLw * 0.72));
+      doc.line(tx(g.ext1Start.x), ty(g.ext1Start.y), tx(g.ext1End.x), ty(g.ext1End.y));
+      doc.line(tx(g.ext2Start.x), ty(g.ext2Start.y), tx(g.ext2End.x), ty(g.ext2End.y));
+      doc.setLineWidth(prevLw);
+      doc.line(tx(g.d1.x), ty(g.d1.y), tx(g.d2.x), ty(g.d2.y));
+
+      const arrowStyle = ent.dimArrowStyle ?? 'arrow';
+      const arrowLen = ent.dimArrowSize ?? 8;
+      const drawTerm = (tip: {x: number; y: number}, towards: {x: number; y: number}) => {
+        if (arrowStyle === 'none') return;
+        const tpx = tx(tip.x);
+        const tpy = ty(tip.y);
+        if (arrowStyle === 'dot') {
+          doc.circle(tpx, tpy, Math.max(0.35, ts(arrowLen * 0.32)), 'F');
+          return;
+        }
+        const ang = Math.atan2(ty(towards.y) - tpy, tx(towards.x) - tpx);
+        const lenMm = Math.max(1.2, ts(arrowLen));
+        if (arrowStyle === 'tick') {
+          const ta = ang + Math.PI / 4;
+          doc.line(
+            tpx - Math.cos(ta) * lenMm * 0.7,
+            tpy - Math.sin(ta) * lenMm * 0.7,
+            tpx + Math.cos(ta) * lenMm * 0.7,
+            tpy + Math.sin(ta) * lenMm * 0.7
+          );
+          return;
+        }
+        const aw = lenMm * 0.34;
+        const bx = tpx + Math.cos(ang) * lenMm;
+        const by = tpy + Math.sin(ang) * lenMm;
+        const nx = -Math.sin(ang) * aw;
+        const ny = Math.cos(ang) * aw;
+        doc.triangle(tpx, tpy, bx + nx, by + ny, bx - nx, by - ny, 'F');
+      };
+      drawTerm(g.d1, g.d2);
+      drawTerm(g.d2, g.d1);
+
+      const label = formatDimensionLabel(
+        g.measuredPx,
+        plan.measureUnit ?? 'm',
+        plan.metersPerPx ?? 0.02,
+        ent,
+        ent.dimPrecision ?? 2,
+        true
+      );
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(Math.max(4.5, ts(11)));
-      doc.text(label, tx((p1.x + p2.x) / 2), ty((p1.y + p2.y) / 2 - 4), {
+      doc.setFontSize(Math.max(4.5, ts(ent.dimFontSize ?? 10)));
+      doc.text(label, tx(g.textPos.x), ty(g.textPos.y), {
         align: 'center',
+        angle: -g.textAngleDeg,
       });
     }
   }

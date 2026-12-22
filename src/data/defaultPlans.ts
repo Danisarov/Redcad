@@ -1,4 +1,5 @@
 import type {NetBody, NetPlan} from '../types/net';
+import {convertBodiesToEditableEntities} from '../utils/netToEntities';
 
 export const VICHUQUEN_II_BODIES: NetBody[] = [
   {
@@ -739,9 +740,9 @@ export function createEmptyDrawing(name = 'Dibujo 1'): NetPlan {
 }
 
 export function createVichuquenTemplate(): NetPlan {
-  return {
+  const base: NetPlan = {
     id: `plan-vichuquen-${Date.now()}`,
-    name: 'Muestra - PAM Vichuquén II',
+    name: 'Ejemplo Red Alimar — PAM Vichuquén II',
     vessel: 'PAM VICHUQUEN II',
     season: '2024 - 2025',
     planCode: 'PLANO C',
@@ -753,7 +754,11 @@ export function createVichuquenTemplate(): NetPlan {
     updatedAt: new Date().toISOString(),
     bodies: JSON.parse(JSON.stringify(VICHUQUEN_II_BODIES)),
     entities: [],
+    measureUnit: 'm',
+    bodiesConvertedToEntities: true,
   };
+  base.entities = convertBodiesToEditableEntities(base);
+  return base;
 }
 
 export const INITIAL_PLANS: NetPlan[] = [
@@ -763,13 +768,14 @@ export const INITIAL_PLANS: NetPlan[] = [
     vessel: 'NUEVO PROYECTO',
     season: '2026 - 2027',
     planCode: 'PLANO A',
-    department: 'DEPARTAMENTO DE REDES',
+    department: 'DIBUJO TÉCNICO',
     shipmentWeightKg: 0,
     shipmentBodyCountNote: 0,
     shipmentDate: new Date().toLocaleDateString('es-CL').replace(/\//g, '-'),
     updatedAt: '2026-12-21T06:00:00Z',
     bodies: [],
     entities: [],
+    measureUnit: 'm',
   },
 ];
 
@@ -881,7 +887,7 @@ export function createBlankPlan(name: string, vessel: string): NetPlan {
     },
   ];
 
-  return {
+  const base: NetPlan = {
     id: `plan-${Date.now()}`,
     name,
     vessel,
@@ -894,5 +900,9 @@ export function createBlankPlan(name: string, vessel: string): NetPlan {
     updatedAt: new Date().toISOString(),
     bodies: starterBodies,
     entities: [],
+    measureUnit: 'm',
+    bodiesConvertedToEntities: true,
   };
+  base.entities = convertBodiesToEditableEntities(base);
+  return base;
 }

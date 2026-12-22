@@ -33,7 +33,10 @@ export function getEntitySegments(ent: CadEntity): Segment2D[] {
     for (let i = 0; i < ent.points.length - 1; i++) {
       segs.push({a: ent.points[i], b: ent.points[i + 1]});
     }
-  } else if ((ent.type === 'rect' || ent.type === 'hatch') && ent.points.length >= 2) {
+    if (ent.closed && ent.points.length >= 3) {
+      segs.push({a: ent.points[ent.points.length - 1], b: ent.points[0]});
+    }
+  } else if (ent.type === 'rect' && ent.points.length >= 2) {
     const x1 = Math.min(ent.points[0].x, ent.points[1].x);
     const y1 = Math.min(ent.points[0].y, ent.points[1].y);
     const x2 = Math.max(ent.points[0].x, ent.points[1].x);
@@ -43,6 +46,22 @@ export function getEntitySegments(ent: CadEntity): Segment2D[] {
     const p3 = {x: x2, y: y2};
     const p4 = {x: x1, y: y2};
     segs.push({a: p1, b: p2}, {a: p2, b: p3}, {a: p3, b: p4}, {a: p4, b: p1});
+  } else if (ent.type === 'hatch') {
+    if (ent.hatchShape === 'polygon' && ent.points.length >= 3) {
+      for (let i = 0; i < ent.points.length; i++) {
+        segs.push({a: ent.points[i], b: ent.points[(i + 1) % ent.points.length]});
+      }
+    } else if ((!ent.hatchShape || ent.hatchShape === 'rect') && ent.points.length >= 2) {
+      const x1 = Math.min(ent.points[0].x, ent.points[1].x);
+      const y1 = Math.min(ent.points[0].y, ent.points[1].y);
+      const x2 = Math.max(ent.points[0].x, ent.points[1].x);
+      const y2 = Math.max(ent.points[0].y, ent.points[1].y);
+      const p1 = {x: x1, y: y1};
+      const p2 = {x: x2, y: y1};
+      const p3 = {x: x2, y: y2};
+      const p4 = {x: x1, y: y2};
+      segs.push({a: p1, b: p2}, {a: p2, b: p3}, {a: p3, b: p4}, {a: p4, b: p1});
+    }
   } else if (ent.type === 'polygon' && ent.points.length >= 2) {
     const sides = ent.polygonSides ?? 6;
     const c = ent.points[0];
@@ -291,6 +310,16 @@ export function getEntityBBox(ent: CadEntity): BBox {
     const r = Math.hypot(ent.points[1].x - c.x, ent.points[1].y - c.y);
     return {minX: c.x - r, minY: c.y - r, maxX: c.x + r, maxY: c.y + r};
   }
+  if (ent.type === 'hatch' && (ent.hatchShape === 'circle' || ent.hatchShape === 'ellipse') && ent.hatchCenter) {
+    const rx = ent.hatchRx ?? 10;
+    const ry = ent.hatchRy ?? rx;
+    return {
+      minX: ent.hatchCenter.x - rx,
+      minY: ent.hatchCenter.y - ry,
+      maxX: ent.hatchCenter.x + rx,
+      maxY: ent.hatchCenter.y + ry,
+    };
+  }
   if (ent.type === 'text') {
     const p = ent.points[0];
     const fs = ent.fontSize ?? 13;
@@ -374,47 +403,114 @@ export interface EntityMeasurements {
   lengthPx: number;
   lengthBz: number;
   lengthM: number;
+  areaPx2?: number;
   areaBz2?: number;
   areaM2?: number;
+  radiusPx?: number;
+  diameterPx?: number;
+  angleDeg?: number;
 }
 
 export function measureEntity(ent: CadEntity): EntityMeasurements {
   let lengthPx = 0;
   let areaPx2: number | undefined;
+  let radiusPx: number | undefined;
+  let diameterPx: number | undefined;
+  let angleDeg: number | undefined;
 
   if (ent.type === 'line' || ent.type === 'dimension' || ent.type === 'leader') {
     if (ent.points.length >= 2) {
-      lengthPx = Math.hypot(ent.points[1].x - ent.points[0].x, ent.points[1].y - ent.points[0].y);
+      const dx = ent.points[1].x - ent.points[0].x;
+      const dy = ent.points[1].y - ent.points[0].y;
+      lengthPx = Math.hypot(dx, dy);
+      angleDeg = ((-Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
     }
   } else if (ent.type === 'polyline') {
     for (let i = 0; i < ent.points.length - 1; i++) {
       lengthPx += Math.hypot(ent.points[i + 1].x - ent.points[i].x, ent.points[i + 1].y - ent.points[i].y);
     }
-  } else if ((ent.type === 'rect' || ent.type === 'hatch') && ent.points.length >= 2) {
+    const isClosed =
+      ent.closed ||
+      (ent.points.length >= 3 &&
+        Math.hypot(
+          ent.points[0].x - ent.points[ent.points.length - 1].x,
+          ent.points[0].y - ent.points[ent.points.length - 1].y
+        ) < 6);
+    if (isClosed && ent.points.length >= 3) {
+      if (ent.closed) {
+        lengthPx += Math.hypot(
+          ent.points[0].x - ent.points[ent.points.length - 1].x,
+          ent.points[0].y - ent.points[ent.points.length - 1].y
+        );
+      }
+      let sum = 0;
+      for (let i = 0; i < ent.points.length; i++) {
+        const j = (i + 1) % ent.points.length;
+        sum += ent.points[i].x * ent.points[j].y - ent.points[j].x * ent.points[i].y;
+      }
+      areaPx2 = Math.abs(sum) / 2;
+    }
+  } else if (ent.type === 'rect' && ent.points.length >= 2) {
     const w = Math.abs(ent.points[1].x - ent.points[0].x);
     const h = Math.abs(ent.points[1].y - ent.points[0].y);
     lengthPx = 2 * (w + h);
     areaPx2 = w * h;
+  } else if (ent.type === 'hatch') {
+    if (ent.hatchShape === 'circle' && ent.hatchRx) {
+      const r = ent.hatchRx;
+      radiusPx = r;
+      diameterPx = r * 2;
+      lengthPx = 2 * Math.PI * r;
+      areaPx2 = Math.PI * r * r;
+    } else if (ent.hatchShape === 'ellipse' && ent.hatchRx && ent.hatchRy) {
+      const rx = ent.hatchRx;
+      const ry = ent.hatchRy;
+      const h = Math.pow(rx - ry, 2) / Math.max(1e-6, Math.pow(rx + ry, 2));
+      lengthPx = Math.PI * (rx + ry) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
+      areaPx2 = Math.PI * rx * ry;
+      radiusPx = (rx + ry) / 2;
+      diameterPx = rx + ry;
+    } else if (ent.hatchShape === 'polygon' && ent.points.length >= 3) {
+      let sum = 0;
+      for (let i = 0; i < ent.points.length; i++) {
+        const j = (i + 1) % ent.points.length;
+        sum += ent.points[i].x * ent.points[j].y - ent.points[j].x * ent.points[i].y;
+        lengthPx += Math.hypot(ent.points[j].x - ent.points[i].x, ent.points[j].y - ent.points[i].y);
+      }
+      areaPx2 = Math.abs(sum) / 2;
+    } else if (ent.points.length >= 2) {
+      const w = Math.abs(ent.points[1].x - ent.points[0].x);
+      const h = Math.abs(ent.points[1].y - ent.points[0].y);
+      lengthPx = 2 * (w + h);
+      areaPx2 = w * h;
+    }
   } else if (ent.type === 'circle' && ent.points.length >= 2) {
     const r = Math.hypot(ent.points[1].x - ent.points[0].x, ent.points[1].y - ent.points[0].y);
+    radiusPx = r;
+    diameterPx = r * 2;
     lengthPx = 2 * Math.PI * r;
     areaPx2 = Math.PI * r * r;
   } else if (ent.type === 'ellipse' && ent.points.length >= 2) {
     const rx = Math.abs(ent.points[1].x - ent.points[0].x) / 2;
     const ry = Math.abs(ent.points[1].y - ent.points[0].y) / 2;
-    // Ramanujan approximation
     const h = Math.pow(rx - ry, 2) / Math.max(1e-6, Math.pow(rx + ry, 2));
     lengthPx = Math.PI * (rx + ry) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
     areaPx2 = Math.PI * rx * ry;
+    radiusPx = (rx + ry) / 2;
+    diameterPx = rx + ry;
   } else if (ent.type === 'polygon' && ent.points.length >= 2) {
     const sides = ent.polygonSides ?? 6;
     const r = Math.hypot(ent.points[1].x - ent.points[0].x, ent.points[1].y - ent.points[0].y);
     const sideLen = 2 * r * Math.sin(Math.PI / sides);
+    radiusPx = r;
+    diameterPx = r * 2;
     lengthPx = sides * sideLen;
     areaPx2 = 0.5 * sides * r * r * Math.sin((2 * Math.PI) / sides);
   } else if (ent.type === 'arc' && ent.points.length >= 3) {
     const segs = getEntitySegments(ent);
     lengthPx = segs.reduce((acc, s) => acc + Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y), 0);
+    const [p1, p2] = ent.points;
+    angleDeg = ((-Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI + 360) % 360;
   }
 
   const lengthBz = lengthPx / PX_PER_BZ_DEPTH;
@@ -422,5 +518,5 @@ export function measureEntity(ent: CadEntity): EntityMeasurements {
   const areaBz2 = areaPx2 !== undefined ? areaPx2 / (PX_PER_BZ_DEPTH * PX_PER_BZ_DEPTH) : undefined;
   const areaM2 = areaBz2 !== undefined ? areaBz2 * FATHOM_TO_METERS * FATHOM_TO_METERS : undefined;
 
-  return {lengthPx, lengthBz, lengthM, areaBz2, areaM2};
+  return {lengthPx, lengthBz, lengthM, areaPx2, areaBz2, areaM2, radiusPx, diameterPx, angleDeg};
 }

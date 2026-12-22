@@ -7,6 +7,9 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    worker: {
+      format: 'es' as const,
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -18,15 +21,13 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'alimar-logo-dark.png',
-          'alimar-logo-pdf.png',
         ],
         manifest: {
           id: '/',
-          name: 'Alimar RedCAD — Planos de Redes Jureleras',
-          short_name: 'AlimarCAD',
+          name: 'RedCAD — Editor Técnico CAD y Planos',
+          short_name: 'RedCAD',
           description:
-            'Editor técnico CAD en modo oscuro para redes jureleras de Alimar S.A. con conteo automático de cuerpos y materiales, exportación PDF y soporte sin conexión.',
+            'Editor técnico CAD en modo oscuro para diseñar, editar, acotar y plotear planos vectoriales con soporte de PDF y trabajo sin conexión.',
           theme_color: '#05070a',
           background_color: '#000000',
           display: 'standalone',
@@ -55,8 +56,8 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/assets/aistudio/**'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          globIgnores: ['**/assets/aistudio/**', '**/libredwg/**'],
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

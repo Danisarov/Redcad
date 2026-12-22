@@ -1,9 +1,12 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Loader2} from 'lucide-react';
 import {AboutModal} from './components/AboutModal';
-import {AutoCadRibbon} from './components/AutoCadRibbon';
+import {AutoCadRibbon, type RibbonModifyAction} from './components/AutoCadRibbon';
 import {BodyInspector} from './components/BodyInspector';
-import {CadCanvas} from './components/CadCanvas';
+import {Cad3DWorkspace} from './components/Cad3DWorkspace';
+import {CadCanvas, type LiveMeasureInfo} from './components/CadCanvas';
+import {CadSettingsModal} from './components/CadSettingsModal';
+import type {ContextMenuAction} from './components/CanvasContextMenu';
 import {DrawingTabsBar} from './components/DrawingTabsBar';
 import {HistoryView} from './components/HistoryView';
 import {LoginScreen} from './components/LoginScreen';
@@ -13,6 +16,7 @@ import {PlotModal} from './components/PlotModal';
 import {LayersManagerModal, QuickCalcModal} from './components/QuickToolsModal';
 import {StatusBar} from './components/StatusBar';
 import {TopBar, type WorkspaceView} from './components/TopBar';
+import {TutorialModal} from './components/TutorialModal';
 import {UsersView} from './components/UsersView';
 import {useAuth} from './contexts/AuthContext';
 import {
@@ -23,25 +27,41 @@ import {
 } from './data/defaultPlans';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {usePlansStorage} from './hooks/usePlansStorage';
+import type {Cad3DObject} from './types/cad3d';
 import {
   DEFAULT_LAYERS,
   DEFAULT_OSNAP_SETTINGS,
+  isNetPlan,
   type BlockKind,
   type CadEntity,
   type CadLayer,
   type CadTool,
   type HatchPatternType,
+  type IsoPlane,
   type LineStyleType,
+  type MeasureUnit,
   type NetBody,
   type OsnapMode,
   type OsnapSettings,
   type Point2D,
 } from './types/net';
+import {measureEntity} from './utils/cadGeometry';
+import {explodeEntity} from './utils/cadModify';
 import {exportSvgToRaster, type RasterExportMode} from './utils/imageExport';
 import {computePlanLayout} from './utils/layout';
 import {calculateBillOfMaterials} from './utils/materials';
+import {convertBodiesToEditableEntities} from './utils/netToEntities';
 import {exportPlanToPDF} from './utils/pdfExport';
+import {importDwgOrDxfToPlan, type DwgImportProgress} from './utils/dwgImport';
+import {importPdfToPlan} from './utils/pdfImport';
+import {computeDimensionGeometry, formatDimensionLabel} from './utils/dimGeometry';
 import {printPlanWithPlotSettings} from './utils/plotPrint';
+import {getMetersPerPx} from './utils/units';
+import {
+  loadCadSettings,
+  saveCadSettings,
+  type CadSettings,
+} from './types/cadSettings';
 import type {PlotSettings} from './types/plot';
 
 export default function App() {
@@ -51,8 +71,6 @@ export default function App() {
     plans,
     activePlan,
     activePlanId,
-    lastSavedAt,
-    syncStatus,
     canUndo,
     canRedo,
     selectPlan,
@@ -81,10 +99,15 @@ export default function App() {
   const [showCalcModal, setShowCalcModal] = useState(false);
   const [showPlotModal, setShowPlotModal] = useState(false);
   const [showAboutModal, setShowAboutModal] = useState(false);
+  const [showTutorialModal, setShowTutorialModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [cadSettings, setCadSettings] = useState<CadSettings>(() => loadCadSettings());
+  const [lastTool, setLastTool] = useState<CadTool | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [dwgProgress, setDwgProgress] = useState<DwgImportProgress | null>(null);
+  const [dwgError, setDwgError] = useState<string | null>(null);
 
-  const [selectedBodyIds, setSelectedBodyIds] = useState<string[]>(() =>
-    activePlan.bodies[0]?.id ? [activePlan.bodies[0].id] : []
-  );
+  const [selectedBodyIds, setSelectedBodyIds] = useState<string[]>([]);
   const selectedBodyId = selectedBodyIds[0] ?? null;
   const setSelectedBodyId = useCallback((id: string | null) => {
     setSelectedBodyIds(id ? [id] : []);
@@ -94,14 +117,24 @@ export default function App() {
 
   const [showGrid, setShowGrid] = useState(true);
   const [orthoMode, setOrthoMode] = useState(false);
+  const [isoPlane, setIsoPlane] = useState<IsoPlane>('off');
   const [snapEnabled, setSnapEnabled] = useState(true);
+  const [showLineWeights, setShowLineWeights] = useState(true);
   const [osnapSettings, setOsnapSettings] = useState<OsnapSettings>(DEFAULT_OSNAP_SETTINGS);
   const [showTables, setShowTables] = useState(true);
   const [zoom, setZoom] = useState(0.9);
   const [pan, setPan] = useState<Point2D>({x: 120, y: 120});
   const [cursorWorld, setCursorWorld] = useState<Point2D>({x: 0, y: 0});
+  const [canvasLiveMeasure, setCanvasLiveMeasure] = useState<LiveMeasureInfo | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((curr) => (curr === msg ? null : curr));
+    }, 4500);
+  }, []);
 
   const layers: CadLayer[] =
     activePlan.layers && activePlan.layers.length > 0
@@ -109,6 +142,11 @@ export default function App() {
       : DEFAULT_LAYERS;
 
   const activeLayer = layers.find((l) => l.id === activeLayerId) ?? layers[0];
+
+  const isNetDrawing = isNetPlan(activePlan);
+  const measureUnit: MeasureUnit = activePlan.measureUnit ?? 'm';
+  const metersPerPx = getMetersPerPx(activePlan);
+  const needsTemplateExplode = isNetDrawing && !activePlan.bodiesConvertedToEntities;
 
   const bom = useMemo(() => calculateBillOfMaterials(activePlan), [activePlan]);
   const layout = useMemo(() => computePlanLayout(activePlan), [activePlan]);
@@ -122,31 +160,115 @@ export default function App() {
   );
   const selectedEntity = selectedEntities[0] ?? null;
 
+  // Derive live measurement from selection when canvas isn't broadcasting an active tool measurement
+  const selectionLiveMeasure = useMemo<LiveMeasureInfo | null>(() => {
+    if (selectedEntities.length === 0) return null;
+    const totalLengthPx = selectedEntities.reduce((acc, e) => acc + measureEntity(e).lengthPx, 0);
+    if (selectedEntities.length === 1) {
+      const m = measureEntity(selectedEntities[0]);
+      return {
+        label: selectedEntities[0].type.toUpperCase(),
+        lengthPx: m.lengthPx > 0 ? m.lengthPx : undefined,
+        areaPx2: m.areaPx2,
+        radiusPx: m.radiusPx,
+        diameterPx: m.diameterPx,
+        angleDeg: m.angleDeg,
+      };
+    }
+    return {
+      label: `${selectedEntities.length} obj.`,
+      lengthPx: totalLengthPx > 0 ? totalLengthPx : undefined,
+    };
+  }, [selectedEntities]);
+
+  const liveMeasure = canvasLiveMeasure ?? selectionLiveMeasure;
+
+  // AutoCAD Model Space vs Paper Space Layout (Plot viewer)
+  const activeLayoutId = activePlan.activeLayoutId ?? 'model';
+  const effectivePlan = useMemo(() => {
+    if (activeLayoutId === 'model' || !activePlan.layouts?.length) return activePlan;
+    const found = activePlan.layouts.find((l) => l.id === activeLayoutId);
+    if (!found) return activePlan;
+    return {
+      ...activePlan,
+      bodies: [],
+      entities: found.entities,
+      bodiesConvertedToEntities: true,
+    };
+  }, [activePlan, activeLayoutId]);
+
+  const handleSelectLayout = useCallback(
+    (layoutId: string) => {
+      updateActivePlan((prev) => ({...prev, activeLayoutId: layoutId}), false);
+      setSelectedEntityIds([]);
+      setSelectedBodyIds([]);
+    },
+    [updateActivePlan]
+  );
+
   const fitView = useCallback(() => {
     const el = canvasWrapRef.current;
     const vw = el?.clientWidth || window.innerWidth - 360;
     const vh = el?.clientHeight || window.innerHeight - 200;
-    if (activePlan.bodies.length === 0 && activePlan.entities.length === 0) {
+
+    if (effectivePlan.bodies.length === 0 && effectivePlan.entities.length === 0) {
       setZoom(1);
       setPan({x: Math.round(vw / 2), y: Math.round(vh / 2)});
       return;
     }
+
+    // Exact entity bounding box for imported DWGs, DXFs, PDFs, blank drawings, and Paper Space layouts
+    if (effectivePlan.bodies.length === 0 || effectivePlan.bodiesConvertedToEntities) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const ent of effectivePlan.entities) {
+        for (const p of ent.points) {
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+      }
+      if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+        const bw = Math.max(40, maxX - minX);
+        const bh = Math.max(40, maxY - minY);
+        const zx = (vw - 56) / bw;
+        const zy = (vh - 56) / bh;
+        const nextZoom = Math.min(4, Math.max(0.02, Math.min(zx, zy)));
+        setZoom(nextZoom);
+        setPan({
+          x: Math.round((vw - bw * nextZoom) / 2 - minX * nextZoom),
+          y: Math.round((vh - bh * nextZoom) / 2 - minY * nextZoom),
+        });
+        return;
+      }
+    }
+
     const zx = (vw - 48) / Math.max(layout.canvasWidth, 400);
     const zy = (vh - 48) / Math.max(layout.canvasHeight, 300);
-    const nextZoom = Math.min(1.6, Math.max(0.22, Math.min(zx, zy)));
+    const nextZoom = Math.min(1.6, Math.max(0.05, Math.min(zx, zy)));
     setZoom(nextZoom);
     setPan({
       x: Math.round((vw - layout.canvasWidth * nextZoom) / 2),
       y: Math.round((vh - layout.canvasHeight * nextZoom) / 2),
     });
-  }, [activePlan.bodies.length, activePlan.entities.length, layout.canvasWidth, layout.canvasHeight]);
+  }, [
+    effectivePlan.bodies.length,
+    effectivePlan.entities,
+    effectivePlan.bodiesConvertedToEntities,
+    layout.canvasWidth,
+    layout.canvasHeight,
+  ]);
 
   useEffect(() => {
     if (!user) return;
     const id = requestAnimationFrame(fitView);
     return () => cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePlanId, user]);
+  }, [activePlanId, activeLayoutId, user]);
 
   useEffect(() => {
     setSelectedBodyIds((prev) => {
@@ -159,25 +281,77 @@ export default function App() {
     });
   }, [activePlan]);
 
-  // Keep viewers on read-only tools & out of admin-only views
+  // Keep viewers on read-only tools & out of admin-only views; hide Materials on non-net drawings
   useEffect(() => {
-    if (isViewer && activeTool !== 'select' && activeTool !== 'pan' && activeTool !== 'measure') {
+    if (
+      isViewer &&
+      activeTool !== 'select' &&
+      activeTool !== 'pan' &&
+      activeTool !== 'measure' &&
+      activeTool !== 'area' &&
+      activeTool !== 'zoom_window'
+    ) {
       setActiveTool('select');
     }
     if (!isAdmin && activeView === 'users') {
       setActiveView('canvas');
     }
-  }, [isViewer, isAdmin, activeTool, activeView]);
+    if (!isNetDrawing && activeView === 'materials') {
+      setActiveView('canvas');
+    }
+  }, [isViewer, isAdmin, isNetDrawing, activeTool, activeView]);
 
   const handleSelectTool = useCallback(
     (tool: CadTool) => {
-      if (isViewer && tool !== 'select' && tool !== 'pan' && tool !== 'measure') {
+      if (
+        isViewer &&
+        tool !== 'select' &&
+        tool !== 'pan' &&
+        tool !== 'measure' &&
+        tool !== 'area' &&
+        tool !== 'zoom_window'
+      ) {
         return;
+      }
+      if (tool !== 'select' && tool !== 'pan') {
+        setLastTool(tool);
       }
       setActiveTool(tool);
     },
     [isViewer]
   );
+
+  const handleUpdateCadSettings = useCallback((next: CadSettings) => {
+    setCadSettings(next);
+    saveCadSettings(next);
+    setShowLineWeights(next.showLineWeights);
+    setShowTables(next.showNetworkTables);
+  }, []);
+
+  const handleChangeMetersPerPx = useCallback(
+    (val: number) => {
+      if (!Number.isFinite(val) || val <= 0) return;
+      updateActivePlan((prev) => ({...prev, metersPerPx: val}), false);
+    },
+    [updateActivePlan]
+  );
+
+  const handleChangeIsoPlane = useCallback((plane: IsoPlane) => {
+    setIsoPlane(plane);
+    if (plane !== 'off') {
+      setOrthoMode(true);
+    }
+  }, []);
+
+  // Periodic autosave obeying AutoCAD Options interval
+  useEffect(() => {
+    if (!user || !canEdit || !cadSettings.autoSaveEnabled) return;
+    const ms = Math.max(1, cadSettings.autoSaveMinutes) * 60_000;
+    const id = window.setInterval(() => {
+      saveNow();
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [user, canEdit, cadSettings.autoSaveEnabled, cadSettings.autoSaveMinutes, saveNow]);
 
   // Body CRUD handlers
   const handleUpdateBody = useCallback(
@@ -297,6 +471,52 @@ export default function App() {
         {action: 'cad_edit', summary: `Dibujó ${entity.type} en capa ${entity.layer}`}
       );
       setSelectedEntityIds([entity.id]);
+    },
+    [canEdit, updateActivePlan]
+  );
+
+  const handleAddMultipleEntities = useCallback(
+    (entities: CadEntity[], summary?: string) => {
+      if (!canEdit || entities.length === 0) return;
+      updateActivePlan(
+        (prev) => ({
+          ...prev,
+          entities: [...prev.entities, ...entities],
+        }),
+        true,
+        {action: 'cad_edit', summary: summary ?? `Agregó ${entities.length} elemento(s)`}
+      );
+      setSelectedEntityIds(entities.map((e) => e.id));
+    },
+    [canEdit, updateActivePlan]
+  );
+
+  const handleReplaceEntities = useCallback(
+    (entities: CadEntity[], summary?: string) => {
+      if (!canEdit) return;
+      updateActivePlan(
+        (prev) => ({
+          ...prev,
+          entities,
+        }),
+        true,
+        {action: 'cad_edit', summary: summary ?? 'Modificó geometría del plano'}
+      );
+    },
+    [canEdit, updateActivePlan]
+  );
+
+  const handleUpdateObjects3D = useCallback(
+    (objects3d: Cad3DObject[], summary: string) => {
+      if (!canEdit) return;
+      updateActivePlan(
+        (prev) => ({
+          ...prev,
+          objects3d,
+        }),
+        true,
+        {action: 'cad_edit', summary}
+      );
     },
     [canEdit, updateActivePlan]
   );
@@ -424,25 +644,35 @@ export default function App() {
     [selectedEntities, handleUpdateEntities]
   );
 
-  // AutoCAD Modify / Groups / Clipboard actions
+  const handleExplodeSelected = useCallback(() => {
+    if (!canEdit || selectedEntities.length === 0) return;
+    const selSet = new Set(selectedEntityIds);
+    const created: CadEntity[] = [];
+    const remaining: CadEntity[] = [];
+    for (const ent of activePlan.entities) {
+      if (selSet.has(ent.id)) {
+        const parts = explodeEntity(ent);
+        if (parts && parts.length > 0) {
+          created.push(...parts);
+        } else {
+          remaining.push(ent);
+        }
+      } else {
+        remaining.push(ent);
+      }
+    }
+    if (created.length === 0) return;
+    updateActivePlan(
+      (prev) => ({...prev, entities: [...remaining, ...created]}),
+      true,
+      {action: 'cad_edit', summary: `Descompuso ${selectedEntities.length} objeto(s) en ${created.length} líneas`}
+    );
+    setSelectedEntityIds(created.map((c) => c.id));
+  }, [canEdit, selectedEntities.length, selectedEntityIds, activePlan.entities, updateActivePlan]);
+
+  // AutoCAD Modify / Groups / Clipboard actions (interactive Rotate/Mirror/Offset/Stretch/Extend/Trim/Break/Chamfer/Fillet live on CadCanvas)
   const handleModifyAction = useCallback(
-    (
-      action:
-        | 'rotate'
-        | 'mirror'
-        | 'scale_up'
-        | 'scale_down'
-        | 'offset'
-        | 'array'
-        | 'fillet'
-        | 'trim'
-        | 'stretch'
-        | 'group'
-        | 'ungroup'
-        | 'clip_copy'
-        | 'clip_cut'
-        | 'clip_paste'
-    ) => {
+    (action: RibbonModifyAction) => {
       if (!canEdit && action !== 'clip_copy') return;
       if (action === 'clip_paste') {
         if (clipboardEntities.length === 0) return;
@@ -471,56 +701,34 @@ export default function App() {
         handleDeleteEntities(selectedEntityIds);
         return;
       }
-      if (action === 'rotate') {
-        handleUpdateEntities(selectedEntityIds, {
-          rotation: ((selectedEntity?.rotation ?? 0) + 15) % 360,
-        });
+      if (action === 'explode') {
+        handleExplodeSelected();
         return;
       }
-      if (action === 'mirror' && selectedEntity) {
-        const cx =
-          selectedEntity.points.reduce((a, p) => a + p.x, 0) /
-          Math.max(1, selectedEntity.points.length);
-        handleUpdateEntities([selectedEntity.id], {
-          points: selectedEntity.points.map((p) => ({x: cx - (p.x - cx), y: p.y})),
-        });
-        return;
-      }
-      if ((action === 'scale_up' || action === 'scale_down') && selectedEntity) {
+      if ((action === 'scale_up' || action === 'scale_down') && selectedEntities.length > 0) {
         const factor = action === 'scale_up' ? 1.2 : 0.85;
-        const cx =
-          selectedEntity.points.reduce((a, p) => a + p.x, 0) /
-          Math.max(1, selectedEntity.points.length);
-        const cy =
-          selectedEntity.points.reduce((a, p) => a + p.y, 0) /
-          Math.max(1, selectedEntity.points.length);
-        handleUpdateEntities([selectedEntity.id], {
-          points: selectedEntity.points.map((p) => ({
-            x: cx + (p.x - cx) * factor,
-            y: cy + (p.y - cy) * factor,
-          })),
-        });
-        return;
-      }
-      if (action === 'stretch' && selectedEntity) {
-        const cx =
-          selectedEntity.points.reduce((a, p) => a + p.x, 0) /
-          Math.max(1, selectedEntity.points.length);
-        handleUpdateEntities([selectedEntity.id], {
-          points: selectedEntity.points.map((p) => ({
-            x: cx + (p.x - cx) * 1.25,
-            y: p.y,
-          })),
-        });
-        return;
-      }
-      if (action === 'offset' && selectedEntity) {
-        const clone: CadEntity = {
-          ...JSON.parse(JSON.stringify(selectedEntity)),
-          id: `ent-${Date.now()}`,
-          points: selectedEntity.points.map((p) => ({x: p.x + 18, y: p.y + 18})),
-        };
-        handleAddEntity(clone);
+        const allPts = selectedEntities.flatMap((e) => e.points);
+        const cx = allPts.reduce((a, p) => a + p.x, 0) / Math.max(1, allPts.length);
+        const cy = allPts.reduce((a, p) => a + p.y, 0) / Math.max(1, allPts.length);
+        const set = new Set(selectedEntityIds);
+        updateActivePlan(
+          (prev) => ({
+            ...prev,
+            entities: prev.entities.map((e) =>
+              set.has(e.id)
+                ? {
+                    ...e,
+                    points: e.points.map((p) => ({
+                      x: cx + (p.x - cx) * factor,
+                      y: cy + (p.y - cy) * factor,
+                    })),
+                  }
+                : e
+            ),
+          }),
+          true,
+          {action: 'cad_edit', summary: `Escaló ${selectedEntities.length} objeto(s) (${Math.round(factor * 100)}%)`}
+        );
         return;
       }
       if (action === 'array' && selectedEntity) {
@@ -536,19 +744,6 @@ export default function App() {
         );
         return;
       }
-      if (action === 'fillet' && selectedEntity) {
-        handleUpdateEntities([selectedEntity.id], {
-          cornerRadius: ((selectedEntity.cornerRadius ?? 0) + 8) % 32,
-        });
-        return;
-      }
-      if (action === 'trim' && selectedEntity && selectedEntity.points.length >= 2) {
-        const [p1, p2] = selectedEntity.points;
-        handleUpdateEntities([selectedEntity.id], {
-          points: [p1, {x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2}],
-        });
-        return;
-      }
       if (action === 'group') {
         handleUpdateEntities(selectedEntityIds, {groupId: `grp-${Date.now()}`});
         return;
@@ -558,14 +753,141 @@ export default function App() {
       }
     },
     [
+      canEdit,
       clipboardEntities,
       selectedEntities,
       selectedEntity,
       selectedEntityIds,
-      handleAddEntity,
       handleDeleteEntities,
+      handleExplodeSelected,
       handleUpdateEntities,
       updateActivePlan,
+    ]
+  );
+
+  const handleContextAction = useCallback(
+    (action: ContextMenuAction) => {
+      switch (action) {
+        case 'repeat_last':
+          if (lastTool) handleSelectTool(lastTool);
+          break;
+        case 'cut':
+          handleModifyAction('clip_cut');
+          break;
+        case 'copy':
+          handleModifyAction('clip_copy');
+          break;
+        case 'copy_base':
+          handleSelectTool('copy');
+          break;
+        case 'paste':
+          handleModifyAction('clip_paste');
+          break;
+        case 'delete':
+          if (canEdit && (selectedBodyIds.length > 0 || selectedEntityIds.length > 0)) {
+            handleDeleteBodiesAndEntities(selectedBodyIds, selectedEntityIds);
+          }
+          break;
+        case 'move':
+          handleSelectTool('move');
+          break;
+        case 'rotate':
+          handleSelectTool('rotate');
+          break;
+        case 'mirror':
+          handleSelectTool('mirror');
+          break;
+        case 'offset':
+          handleSelectTool('offset');
+          break;
+        case 'stretch':
+          handleSelectTool('stretch');
+          break;
+        case 'extend':
+          handleSelectTool('extend');
+          break;
+        case 'scale_up':
+          handleModifyAction('scale_up');
+          break;
+        case 'scale_down':
+          handleModifyAction('scale_down');
+          break;
+        case 'explode':
+          handleExplodeSelected();
+          break;
+        case 'hatch':
+          handleSelectTool('hatch');
+          break;
+        case 'match_props':
+          if (selectedEntity) {
+            setActiveColor(selectedEntity.color);
+            setActiveLineWeight(selectedEntity.strokeWidth);
+            if (selectedEntity.lineStyle) setActiveLineStyle(selectedEntity.lineStyle);
+            if (selectedEntity.hatchPattern) setActiveHatchPattern(selectedEntity.hatchPattern);
+            showToast('Propiedades copiadas del objeto seleccionado.');
+          }
+          break;
+        case 'group':
+          handleModifyAction('group');
+          break;
+        case 'ungroup':
+          handleModifyAction('ungroup');
+          break;
+        case 'bring_front':
+          if (canEdit && selectedEntityIds.length > 0) {
+            const set = new Set(selectedEntityIds);
+            const rest = activePlan.entities.filter((e) => !set.has(e.id));
+            const top = activePlan.entities.filter((e) => set.has(e.id));
+            handleReplaceEntities([...rest, ...top], 'Trajo selección al frente');
+          }
+          break;
+        case 'send_back':
+          if (canEdit && selectedEntityIds.length > 0) {
+            const set = new Set(selectedEntityIds);
+            const back = activePlan.entities.filter((e) => set.has(e.id));
+            const rest = activePlan.entities.filter((e) => !set.has(e.id));
+            handleReplaceEntities([...back, ...rest], 'Envió selección al fondo');
+          }
+          break;
+        case 'select_all':
+          setSelectedEntityIds(activePlan.entities.map((e) => e.id));
+          setSelectedBodyIds(activePlan.bodies.map((b) => b.id));
+          break;
+        case 'deselect':
+          setSelectedEntityIds([]);
+          setSelectedBodyIds([]);
+          break;
+        case 'pan':
+          handleSelectTool('pan');
+          break;
+        case 'zoom_extents':
+          fitView();
+          break;
+        case 'properties':
+          setInspectorCollapsed(false);
+          break;
+        case 'settings':
+          setShowSettingsModal(true);
+          break;
+        default:
+          break;
+      }
+    },
+    [
+      lastTool,
+      canEdit,
+      selectedBodyIds,
+      selectedEntityIds,
+      selectedEntity,
+      activePlan.entities,
+      activePlan.bodies,
+      handleSelectTool,
+      handleModifyAction,
+      handleDeleteBodiesAndEntities,
+      handleExplodeSelected,
+      handleReplaceEntities,
+      fitView,
+      showToast,
     ]
   );
 
@@ -662,7 +984,13 @@ export default function App() {
   const handleClearCanvas = useCallback(() => {
     if (!canEdit) return;
     updateActivePlan(
-      (prev) => ({...prev, bodies: [], entities: []}),
+      (prev) => ({
+        ...prev,
+        bodies: [],
+        entities: [],
+        pdfBackgroundDataUrl: undefined,
+        sourcePdfName: undefined,
+      }),
       true,
       {action: 'plan_update', summary: 'Limpió el contenido del lienzo'}
     );
@@ -670,9 +998,167 @@ export default function App() {
     setSelectedBodyId(null);
   }, [canEdit, updateActivePlan, setSelectedBodyId]);
 
+  const handleImportPdf = useCallback(
+    async (file: File) => {
+      if (!canEdit) {
+        showToast('Tu cuenta está en modo Lector. No puedes importar planos editables.');
+        return;
+      }
+      try {
+        showToast(`Importando "${file.name}"...`);
+        const res = await importPdfToPlan(file);
+        addPlan(res.plan);
+        setSelectedEntityIds([]);
+        setSelectedBodyId(null);
+        setActiveView('canvas');
+        if (res.vectorCount > 0 || res.textCount > 0) {
+          showToast(
+            `PDF importado: ${res.vectorCount} trazos y ${res.textCount} textos editables${
+              res.hasRasterFallback ? ' (con fondo de referencia)' : ''
+            }.`
+          );
+        } else {
+          showToast(
+            'PDF escaneado importado como fondo de referencia. Ya puedes dibujar y medir encima.'
+          );
+        }
+      } catch (err) {
+        console.error(err);
+        showToast('No se pudo leer el archivo PDF. Verifica que no esté dañado o protegido.');
+      }
+    },
+    [canEdit, addPlan, setSelectedBodyId, showToast]
+  );
+
+  const handleImportDwg = useCallback(
+    async (file: File) => {
+      if (!canEdit) {
+        showToast('Tu cuenta está en modo Lector. No puedes importar archivos DWG/DXF.');
+        return;
+      }
+      setDwgError(null);
+      setDwgProgress({percent: 1, message: `Preparando "${file.name}"…`});
+      try {
+        const res = await importDwgOrDxfToPlan(file, (progress) => {
+          setDwgProgress(progress);
+        });
+        addPlan(res.plan);
+        setSelectedEntityIds([]);
+        setSelectedBodyId(null);
+        setActiveView('canvas');
+        const parts: string[] = [
+          `${res.entityCount.toLocaleString('es-CL')} entidades`,
+          `${res.layerCount} capas`,
+        ];
+        if (res.layoutCount > 0) parts.push(`${res.layoutCount} presentación(es)`);
+        if (res.blockExpandedCount > 0) parts.push(`${res.blockExpandedCount} bloques`);
+        const truncNote = res.truncated ? ' (plano muy denso, limitado a 32.000 trazos)' : '';
+        showToast(
+          `${res.format} cargado: ${parts.join(', ')} · Escala: ${res.unitLabel}${truncNote}.`
+        );
+      } catch (err) {
+        console.error(err);
+        const msg = err instanceof Error ? err.message : 'No se pudo leer el archivo DWG/DXF.';
+        setDwgError(msg);
+        showToast(msg);
+      } finally {
+        setDwgProgress(null);
+      }
+    },
+    [canEdit, addPlan, setSelectedBodyId, showToast]
+  );
+
+  const handleQuickDimensionEntity = useCallback(
+    (entity: CadEntity) => {
+      if (!canEdit) return;
+      let p1: Point2D | null = null;
+      let p2: Point2D | null = null;
+      if ((entity.type === 'line' || entity.type === 'polyline') && entity.points.length >= 2) {
+        p1 = entity.points[0];
+        p2 = entity.points[1];
+      } else if (entity.type === 'rect' && entity.points.length >= 2) {
+        const [a, b] = entity.points;
+        p1 = {x: Math.min(a.x, b.x), y: Math.min(a.y, b.y)};
+        p2 = {x: Math.max(a.x, b.x), y: Math.min(a.y, b.y)};
+      }
+      if (!p1 || !p2) return;
+      const g = computeDimensionGeometry(p1, p2, {
+        mode: cadSettings.dimMode,
+        offset: cadSettings.dimDefaultOffset,
+        extGap: cadSettings.dimExtGap,
+        extOvershoot: cadSettings.dimExtOvershoot,
+        textPos: cadSettings.dimTextPos,
+        fontSize: cadSettings.dimFontSize,
+      });
+      handleAddEntity({
+        id: `dim-${Date.now()}`,
+        type: 'dimension',
+        color: '#38bdf8',
+        strokeWidth: 1,
+        lineStyle: 'solid',
+        layer: activeLayerId,
+        points: [p1, p2],
+        dimMode: cadSettings.dimMode,
+        dimOffset: cadSettings.dimDefaultOffset,
+        dimArrowStyle: cadSettings.dimArrowStyle,
+        dimArrowSize: cadSettings.dimArrowSize,
+        dimFontSize: cadSettings.dimFontSize,
+        dimTextPos: cadSettings.dimTextPos,
+        dimExtOvershoot: cadSettings.dimExtOvershoot,
+        dimExtGap: cadSettings.dimExtGap,
+        dimPrecision: cadSettings.dimPrecision,
+        dimAutoText: true,
+        text: formatDimensionLabel(
+          g.measuredPx,
+          measureUnit,
+          metersPerPx,
+          {dimPrecision: cadSettings.dimPrecision},
+          cadSettings.dimPrecision,
+          cadSettings.dimShowUnit
+        ),
+      });
+    },
+    [canEdit, cadSettings, activeLayerId, measureUnit, metersPerPx, handleAddEntity]
+  );
+
+  const handleExplodeLegacyTemplate = useCallback(() => {
+    if (!canEdit || !needsTemplateExplode) return;
+    updateActivePlan(
+      (prev) => {
+        const converted = convertBodiesToEditableEntities(prev);
+        return {
+          ...prev,
+          entities: [...prev.entities, ...converted],
+          bodiesConvertedToEntities: true,
+        };
+      },
+      true,
+      {action: 'cad_edit', summary: 'Convirtió plantilla de red en trazos y textos editables'}
+    );
+    setSelectedBodyId(null);
+    showToast('Plantilla convertida: cada línea, celda, color y texto ya es editable.');
+  }, [canEdit, needsTemplateExplode, updateActivePlan, setSelectedBodyId, showToast]);
+
+  const handleChangeMeasureUnit = useCallback(
+    (unit: MeasureUnit) => {
+      updateActivePlan((prev) => ({...prev, measureUnit: unit}), false);
+    },
+    [updateActivePlan]
+  );
+
+  const handleTogglePdfBackground = useCallback(() => {
+    updateActivePlan(
+      (prev) => ({
+        ...prev,
+        showPdfBackground: prev.showPdfBackground === false ? true : false,
+      }),
+      false
+    );
+  }, [updateActivePlan]);
+
   const handleExportPdf = useCallback(
     async (settings?: PlotSettings) => {
-      await exportPlanToPDF(activePlan, settings);
+      await exportPlanToPDF(effectivePlan, settings);
       await recordAuditEvent({
         action: 'pdf_export',
         planId: activePlan.id,
@@ -680,12 +1166,12 @@ export default function App() {
         summary: `Exportó plano PDF (${settings?.paperSize?.toUpperCase() ?? 'A3'}) "${activePlan.name}"`,
       });
     },
-    [activePlan, recordAuditEvent]
+    [effectivePlan, activePlan.id, activePlan.name, recordAuditEvent]
   );
 
   const handlePlotPrint = useCallback(
     async (settings: PlotSettings) => {
-      await printPlanWithPlotSettings(svgRef.current, activePlan, settings);
+      await printPlanWithPlotSettings(svgRef.current, effectivePlan, settings);
       await recordAuditEvent({
         action: 'pdf_export',
         planId: activePlan.id,
@@ -693,14 +1179,14 @@ export default function App() {
         summary: `Ploteó/imprimió plano (${settings.paperSize.toUpperCase()}, ${settings.orientation}) "${activePlan.name}"`,
       });
     },
-    [activePlan, recordAuditEvent]
+    [effectivePlan, activePlan.id, activePlan.name, recordAuditEvent]
   );
 
   const handleExportRaster = useCallback(
     async (mode: RasterExportMode) => {
-      await exportSvgToRaster(svgRef.current, activePlan, mode);
+      await exportSvgToRaster(svgRef.current, effectivePlan, mode);
     },
-    [activePlan]
+    [effectivePlan]
   );
 
   const handleToggleOsnapMode = useCallback((mode: OsnapMode) => {
@@ -759,6 +1245,16 @@ export default function App() {
         return;
       }
 
+      if (e.key === 'F5') {
+        e.preventDefault();
+        setIsoPlane((prev) => {
+          const order: IsoPlane[] = ['off', 'left', 'top', 'right'];
+          const next = order[(order.indexOf(prev) + 1) % order.length];
+          if (next !== 'off') setOrthoMode(true);
+          return next;
+        });
+        return;
+      }
       if (e.key === 'F7') {
         e.preventDefault();
         setShowGrid((g) => !g);
@@ -791,10 +1287,15 @@ export default function App() {
       else if (k === 'c') handleSelectTool('circle');
       else if (k === 'a') handleSelectTool('arc');
       else if (k === 'r') handleSelectTool('rect');
-      else if (k === 'd') handleSelectTool('dimension');
+      else if (k === 'd') handleSelectTool('move');
       else if (k === 't') handleSelectTool('text');
       else if (k === 'm') handleSelectTool('move');
-      else if (k === 'e') handleSelectTool('erase');
+      else if (k === 'e' || k === 'b') handleSelectTool('erase');
+      else if (k === 'o') handleSelectTool('offset');
+      else if (k === 'g') handleSelectTool('rotate');
+      else if (k === 'i') handleSelectTool('mirror');
+      else if (k === 's') handleSelectTool('stretch');
+      else if (k === 'x') handleSelectTool('extend');
       else if (k === 'f') fitView();
     };
     window.addEventListener('keydown', onKeyDown);
@@ -837,6 +1338,7 @@ export default function App() {
         activeView={activeView}
         onChangeView={setActiveView}
         planName={activePlan.name}
+        isNetDrawing={isNetDrawing}
         onNewBlankDrawing={handleNewBlankDrawing}
         onNewBasicNet={handleNewBasicNet}
         onLoadVichuquenTemplate={handleLoadVichuquenTemplate}
@@ -844,11 +1346,15 @@ export default function App() {
         onSaveAsCopy={handleSaveAsCopy}
         onExportJson={() => exportPlanJson(activePlan)}
         onImportJson={importPlanJson}
+        onImportPdf={handleImportPdf}
+        onImportDwg={handleImportDwg}
         onClearCanvas={handleClearCanvas}
         onExportPdf={() => handleExportPdf()}
         onExportRaster={handleExportRaster}
         onPrint={() => setShowPlotModal(true)}
         onOpenAbout={() => setShowAboutModal(true)}
+        onOpenTutorial={() => setShowTutorialModal(true)}
+        onOpenSettings={() => setShowSettingsModal(true)}
       />
 
       {activeView === 'canvas' && (
@@ -894,16 +1400,18 @@ export default function App() {
             onRedo={redo}
             onModifyAction={handleModifyAction}
             onOpenCalculator={() => setShowCalcModal(true)}
-            onZoomIn={() => setZoom((z) => Math.min(4.5, z * 1.2))}
-            onZoomOut={() => setZoom((z) => Math.max(0.22, z / 1.2))}
+            onImportPdf={canEdit ? handleImportPdf : undefined}
+            onZoomIn={() => setZoom((z) => Math.min(20, z * 1.25))}
+            onZoomOut={() => setZoom((z) => Math.max(0.02, z / 1.25))}
             onFitView={fitView}
+            isNetDrawing={isNetDrawing}
           />
 
           <div className="flex-1 flex min-h-0 overflow-hidden">
             <div ref={canvasWrapRef} className="flex-1 flex flex-col min-w-0 min-h-0 relative">
               <CadCanvas
                 svgRef={svgRef}
-                plan={activePlan}
+                plan={effectivePlan}
                 layers={layers}
                 activeLayerId={activeLayerId}
                 activeTool={activeTool}
@@ -916,9 +1424,12 @@ export default function App() {
                 selectedEntityIds={selectedEntityIds}
                 showGrid={showGrid}
                 orthoMode={orthoMode}
+                isoPlane={isoPlane}
                 snapEnabled={snapEnabled}
                 osnapSettings={osnapSettings}
                 showTables={showTables}
+                showLineWeights={showLineWeights}
+                measureUnit={measureUnit}
                 zoom={zoom}
                 pan={pan}
                 onChangeZoom={setZoom}
@@ -927,15 +1438,30 @@ export default function App() {
                 onSelectBodies={setSelectedBodyIds}
                 onSelectEntities={setSelectedEntityIds}
                 onAddEntity={handleAddEntity}
+                onAddMultipleEntities={handleAddMultipleEntities}
                 onUpdateEntity={(id, patch) => handleUpdateEntities([id], patch)}
+                onReplaceEntities={handleReplaceEntities}
                 onMoveEntities={handleMoveEntities}
                 onDeleteEntities={handleDeleteEntities}
                 onDeleteBodiesAndEntities={handleDeleteBodiesAndEntities}
                 onColorChange={handleSelectColor}
                 onLineWeightChange={handleSelectLineWeight}
                 onLineStyleChange={handleSelectLineStyle}
+                onLiveMeasureChange={setCanvasLiveMeasure}
+                onSelectTool={handleSelectTool}
+                cadSettings={cadSettings}
+                lastTool={lastTool}
+                hasClipboard={clipboardEntities.length > 0}
+                onContextAction={handleContextAction}
+                onOpenSettings={() => setShowSettingsModal(true)}
                 readOnly={isViewer}
               />
+
+              {toastMsg && (
+                <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded bg-[#0c1522]/95 border border-sky-400/50 text-sky-100 text-xs shadow-xl pointer-events-none print:hidden">
+                  {toastMsg}
+                </div>
+              )}
 
               {isViewer && (
                 <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded bg-sky-500/15 border border-sky-400/40 text-sky-200 text-[11px] pointer-events-none print:hidden">
@@ -969,6 +1495,13 @@ export default function App() {
               onDeleteSelection={handleDeleteBodiesAndEntities}
               onUpdateEntities={handleUpdateEntities}
               onOpenMaterialsView={() => setActiveView('materials')}
+              isNetDrawing={isNetDrawing}
+              measureUnit={measureUnit}
+              metersPerPx={metersPerPx}
+              needsTemplateExplode={needsTemplateExplode}
+              onExplodeTemplate={handleExplodeLegacyTemplate}
+              onExplodeSelected={handleExplodeSelected}
+              onQuickDimensionEntity={handleQuickDimensionEntity}
             />
           </div>
 
@@ -978,8 +1511,20 @@ export default function App() {
             onSelectPlan={selectPlan}
             onNewBlankDrawing={handleNewBlankDrawing}
             onClosePlan={deletePlan}
+            layouts={activePlan.layouts}
+            activeLayoutId={activeLayoutId}
+            onSelectLayout={handleSelectLayout}
             readOnly={isViewer}
           />
+
+          {dwgProgress && (
+            <div className="h-[3px] w-full bg-[#111824] shrink-0 overflow-hidden print:hidden">
+              <div
+                className="h-full bg-sky-400 transition-all duration-150 ease-out"
+                style={{width: `${Math.max(0, Math.min(100, Math.round(dwgProgress.percent)))}%`}}
+              />
+            </div>
+          )}
 
           <StatusBar
             cursorWorld={cursorWorld}
@@ -990,22 +1535,47 @@ export default function App() {
             onToggleGrid={() => setShowGrid((g) => !g)}
             orthoMode={orthoMode}
             onToggleOrtho={() => setOrthoMode((o) => !o)}
+            isoPlane={isoPlane}
+            onChangeIsoPlane={handleChangeIsoPlane}
             snapEnabled={snapEnabled}
             onToggleSnap={() => setSnapEnabled((s) => !s)}
             osnapSettings={osnapSettings}
             onToggleOsnapMode={handleToggleOsnapMode}
             showTables={showTables}
             onToggleTables={() => setShowTables((t) => !t)}
-            lastSavedAt={lastSavedAt}
-            syncStatus={syncStatus}
+            showLineWeights={showLineWeights}
+            onToggleLineWeights={() => setShowLineWeights((v) => !v)}
+            activeLineWeight={activeLineWeight}
+            onChangeActiveLineWeight={handleSelectLineWeight}
+            measureUnit={measureUnit}
+            onChangeMeasureUnit={handleChangeMeasureUnit}
+            metersPerPx={metersPerPx}
+            liveMeasure={liveMeasure}
+            isNetDrawing={isNetDrawing}
+            hasPdfBackground={Boolean(activePlan.pdfBackgroundDataUrl)}
+            showPdfBackground={activePlan.showPdfBackground !== false}
+            onTogglePdfBackground={handleTogglePdfBackground}
             bodyCount={bom.totalBodies}
-            entityCount={activePlan.entities.length}
-            selectedCount={selectedEntityIds.length + selectedBodyIds.length}
+            entityCount={effectivePlan.entities.length}
+            selectedCount={selectedEntityIds.length + (isNetDrawing ? selectedBodyIds.length : 0)}
+            importProgress={dwgProgress}
+            importError={dwgError}
+            onDismissImportError={() => setDwgError(null)}
           />
         </>
       )}
 
-      {activeView === 'materials' && (
+      {activeView === 'studio3d' && (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <Cad3DWorkspace
+            plan={activePlan}
+            onUpdateObjects3D={handleUpdateObjects3D}
+            readOnly={isViewer}
+          />
+        </div>
+      )}
+
+      {activeView === 'materials' && isNetDrawing && (
         <MaterialsView
           plan={activePlan}
           bom={bom}
@@ -1040,6 +1610,8 @@ export default function App() {
           onDeletePlan={deletePlan}
           onExportJson={exportPlanJson}
           onImportJson={importPlanJson}
+          onImportPdf={handleImportPdf}
+          onImportDwg={handleImportDwg}
           onResetDefault={resetToDefault}
         />
       )}
@@ -1061,11 +1633,19 @@ export default function App() {
         />
       )}
 
-      {showCalcModal && <QuickCalcModal onClose={() => setShowCalcModal(false)} />}
+      {showCalcModal && (
+        <QuickCalcModal
+          onClose={() => setShowCalcModal(false)}
+          measureUnit={measureUnit}
+          metersPerPx={metersPerPx}
+          liveMeasure={liveMeasure}
+          isNetDrawing={isNetDrawing}
+        />
+      )}
 
       {showPlotModal && (
         <PlotModal
-          plan={activePlan}
+          plan={effectivePlan}
           onClose={() => setShowPlotModal(false)}
           onPrint={handlePlotPrint}
           onExportPdf={handleExportPdf}
@@ -1074,6 +1654,45 @@ export default function App() {
 
       {showAboutModal && (
         <AboutModal onClose={() => setShowAboutModal(false)} />
+      )}
+
+      {showTutorialModal && (
+        <TutorialModal onClose={() => setShowTutorialModal(false)} />
+      )}
+
+      {showSettingsModal && (
+        <CadSettingsModal
+          settings={cadSettings}
+          onChangeSettings={handleUpdateCadSettings}
+          showGrid={showGrid}
+          onToggleGrid={() => setShowGrid((g) => !g)}
+          orthoMode={orthoMode}
+          onToggleOrtho={() => setOrthoMode((o) => !o)}
+          snapEnabled={snapEnabled}
+          onToggleSnap={() => setSnapEnabled((s) => !s)}
+          osnapSettings={osnapSettings}
+          onToggleOsnapMode={handleToggleOsnapMode}
+          measureUnit={measureUnit}
+          onChangeMeasureUnit={handleChangeMeasureUnit}
+          metersPerPx={metersPerPx}
+          onChangeMetersPerPx={handleChangeMetersPerPx}
+          onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+
+      {dwgProgress && activeView !== 'canvas' && (
+        <div className="fixed bottom-0 inset-x-0 z-50 bg-[#0b0e13] border-t border-sky-400/40 px-4 py-1.5 flex items-center gap-3 text-xs text-sky-100 print:hidden">
+          <span className="truncate flex-1">{dwgProgress.message}</span>
+          <div className="w-40 h-1.5 rounded-full bg-[#1a2230] overflow-hidden shrink-0">
+            <div
+              className="h-full bg-sky-400 transition-all duration-150 ease-out"
+              style={{width: `${Math.max(0, Math.min(100, Math.round(dwgProgress.percent)))}%`}}
+            />
+          </div>
+          <span className="font-mono font-semibold text-sky-300 tabular-nums w-9 text-right">
+            {Math.max(0, Math.min(100, Math.round(dwgProgress.percent)))}%
+          </span>
+        </div>
       )}
     </div>
   );

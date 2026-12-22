@@ -1,3 +1,5 @@
+import type {Cad3DObject} from './cad3d';
+
 export type ArmingPeriod = '2025-2023' | '2022-2020' | 'antiguo';
 
 export type PanelOrientation = 'vertical' | 'horizontal';
@@ -50,6 +52,10 @@ export interface NetBody {
   notes?: string;
 }
 
+export type MeasureUnit = 'm' | 'cm' | 'mm' | 'bz';
+
+export type IsoPlane = 'off' | 'left' | 'top' | 'right';
+
 export type CadTool =
   | 'select'
   | 'pan'
@@ -61,13 +67,26 @@ export type CadTool =
   | 'polygon'
   | 'ellipse'
   | 'hatch'
+  | 'region'
   | 'text'
+  | 'mtext'
   | 'dimension'
   | 'leader'
   | 'table'
   | 'measure'
+  | 'area'
   | 'move'
   | 'copy'
+  | 'rotate'
+  | 'mirror'
+  | 'offset'
+  | 'stretch'
+  | 'extend'
+  | 'trim'
+  | 'chamfer'
+  | 'fillet'
+  | 'break'
+  | 'zoom_window'
   | 'block'
   | 'erase';
 
@@ -89,7 +108,21 @@ export type HatchPatternType =
   | 'vertical'
   | 'dots'
   | 'mesh'
-  | 'solid';
+  | 'solid'
+  | 'ansi32'
+  | 'brick'
+  | 'concrete'
+  | 'hex'
+  | 'wood'
+  | 'steel'
+  | 'gravel'
+  | 'waves'
+  | 'tiles'
+  | 'grass'
+  | 'chevron'
+  | 'stars';
+
+export type HatchShapeType = 'rect' | 'polygon' | 'circle' | 'ellipse';
 
 export type TextDecorationMode = 'none' | 'underline' | 'overline' | 'both';
 
@@ -177,6 +210,10 @@ export interface Point2D {
   y: number;
 }
 
+export type DimArrowStyle = 'arrow' | 'tick' | 'dot' | 'none';
+export type DimTextPos = 'above' | 'center' | 'below';
+export type DimMode = 'aligned' | 'horizontal' | 'vertical';
+
 export interface CadEntity {
   id: string;
   type: CadEntityType;
@@ -187,19 +224,51 @@ export interface CadEntity {
   layer: string;
   groupId?: string;
   points: Point2D[];
+  closed?: boolean;
+  fillColor?: string;
+  fillOpacity?: number;
   text?: string;
+  multiline?: boolean;
+  align?: 'left' | 'center' | 'right';
   fontSize?: number;
   fontFamily?: string;
   fontWeight?: 'normal' | 'bold';
   fontStyle?: 'normal' | 'italic';
   textDecoration?: TextDecorationMode;
   hatchPattern?: HatchPatternType;
+  hatchShape?: HatchShapeType;
+  hatchCenter?: Point2D;
+  hatchRx?: number;
+  hatchRy?: number;
   hatchScale?: number;
+  hatchAngle?: number;
+  hatchOpacity?: number;
   rotation?: number; // degrees
   cornerRadius?: number; // for fillet
   blockKind?: BlockKind;
   polygonSides?: number;
   tableRows?: string[];
+  // AutoCAD dimension configuration (type === 'dimension')
+  dimMode?: DimMode;
+  dimOffset?: number; // perpendicular signed distance from base line (px)
+  dimArrowStyle?: DimArrowStyle;
+  dimArrowSize?: number; // px
+  dimFontSize?: number; // px
+  dimTextPos?: DimTextPos;
+  dimExtOvershoot?: number; // px beyond dim line
+  dimExtGap?: number; // px gap from measured point
+  dimPrecision?: 0 | 1 | 2 | 3 | 4;
+  dimPrefix?: string;
+  dimSuffix?: string;
+  dimAutoText?: boolean; // when true (or omitted), text computes live from geometry & unit
+}
+
+export interface CadLayout {
+  id: string;
+  name: string;
+  paperWidth: number;
+  paperHeight: number;
+  entities: CadEntity[];
 }
 
 export interface NetPlan {
@@ -218,13 +287,37 @@ export interface NetPlan {
   updatedAt: string;
   bodies: NetBody[];
   entities: CadEntity[];
+  /** Optional 3D models created in Estudio 3D */
+  objects3d?: Cad3DObject[];
   layers?: CadLayer[];
+  /** True when template net bodies were exploded into individually editable CAD entities */
+  bodiesConvertedToEntities?: boolean;
+  /** Default measurement scale unit */
+  measureUnit?: MeasureUnit;
+  /** Custom world scale: meters per canvas pixel */
+  metersPerPx?: number;
+  /** Optional raster background for scanned PDFs */
+  pdfBackgroundDataUrl?: string;
+  pdfBackgroundWidth?: number;
+  pdfBackgroundHeight?: number;
+  showPdfBackground?: boolean;
+  /** Optional AutoCAD Paper Space layouts (Presentaciones / Ploteo) imported from DWG/DXF */
+  layouts?: CadLayout[];
+  /** Active layout tab ('model' or a CadLayout.id) */
+  activeLayoutId?: string;
+  /** Source metadata for imported PDF plans */
+  sourcePdfName?: string;
   // Cloud metadata
   ownerUid?: string;
   ownerEmail?: string;
   lastEditedByUid?: string;
   lastEditedByName?: string;
   lastEditedByEmail?: string;
+}
+
+/** Recognizes whether a drawing is a fishing net plan (shows Materiales counter & net tables) */
+export function isNetPlan(plan: Pick<NetPlan, 'bodies'> | null | undefined): boolean {
+  return !!plan && Array.isArray(plan.bodies) && plan.bodies.length > 0;
 }
 
 export interface EraPalette {
@@ -267,14 +360,26 @@ export const HATCH_PATTERNS: Array<{
   id: HatchPatternType;
   label: string;
 }> = [
-  {id: 'diag45', label: 'Diagonal 45°'},
+  {id: 'diag45', label: 'Diagonal 45° (ANSI31)'},
+  {id: 'ansi32', label: 'Doble diagonal (ANSI32)'},
   {id: 'diag135', label: 'Diagonal −45°'},
-  {id: 'cross', label: 'Cruzado (cuadrícula)'},
+  {id: 'steel', label: 'Acero (ANSI33)'},
+  {id: 'cross', label: 'Cruzado (ANSI37)'},
   {id: 'horizontal', label: 'Horizontal'},
   {id: 'vertical', label: 'Vertical'},
-  {id: 'dots', label: 'Puntos'},
+  {id: 'dots', label: 'Arena / Puntos (AR-SAND)'},
   {id: 'mesh', label: 'Malla / Rombo (red)'},
-  {id: 'solid', label: 'Relleno translúcido'},
+  {id: 'brick', label: 'Ladrillo (AR-BRSTD)'},
+  {id: 'concrete', label: 'Hormigón (AR-CONC)'},
+  {id: 'gravel', label: 'Grava / Áridos (GRAVEL)'},
+  {id: 'hex', label: 'Hexagonal (HONEY)'},
+  {id: 'wood', label: 'Madera / Vetas'},
+  {id: 'tiles', label: 'Baldosa / Cerámica'},
+  {id: 'waves', label: 'Agua / Ondas'},
+  {id: 'grass', label: 'Césped / Vegetación'},
+  {id: 'chevron', label: 'Espiga / Chevron'},
+  {id: 'stars', label: 'Estrella / Trama'},
+  {id: 'solid', label: 'Relleno sólido translúcido'},
 ];
 
 export const CAD_FONT_FAMILIES: Array<{id: string; label: string; css: string}> = [
