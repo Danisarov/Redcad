@@ -8,7 +8,9 @@ import {
   type BlockKind,
   type CadEntity,
   type CadLayer,
+  type CadModelTransform,
   type CadTool,
+  type CadViewport,
   type HatchPatternType,
   type IsoPlane,
   type LineStyleType,
@@ -116,7 +118,37 @@ interface CadCanvasProps {
   hasClipboard?: boolean;
   onContextAction?: (action: ContextMenuAction) => void;
   onOpenSettings?: () => void;
+  onFitView?: () => void;
+  onCycleIsoPlane?: () => void;
+  onOpenStudio3d?: () => void;
   readOnly?: boolean;
+  /** Optional Model Space entities & transform for rendering live Paper Space viewports */
+  modelEntities?: CadEntity[];
+  modelTransform?: CadModelTransform;
+  /** Active Paper Space layout viewports */
+  activeViewports?: CadViewport[];
+  /** True when active tab is an AutoCAD Paper Space printable sheet */
+  isPaperSheet?: boolean;
+  /** Printable white sheet rectangle in layout canvas coords */
+  paperSheetBounds?: {x: number; y: number; w: number; h: number};
+}
+
+function mapColorForPaperSheet(hex: string, isPaper: boolean, isFill = false): string {
+  if (!isPaper || !hex) return hex;
+  const low = hex.trim().toLowerCase();
+  if (
+    low === '#f8fafc' ||
+    low === '#ffffff' ||
+    low === '#fff' ||
+    low === '#f1f5f9' ||
+    low === '#e2e8f0'
+  ) {
+    return '#0f172a';
+  }
+  if (isFill && (low === '#000000' || low === '#000' || low === '#0b1017')) {
+    return '#ffffff';
+  }
+  return hex;
 }
 
 const TOP_TABLE_ROWS = [
@@ -373,7 +405,15 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   hasClipboard = false,
   onContextAction,
   onOpenSettings,
+  onFitView,
+  onCycleIsoPlane,
+  onOpenStudio3d,
   readOnly = false,
+  modelEntities,
+  modelTransform,
+  activeViewports,
+  isPaperSheet = false,
+  paperSheetBounds,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const justBoxDraggedRef = useRef(false);
@@ -989,7 +1029,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       const step = Math.max(1.05, Math.min(1.35, cadSettings.zoomSpeed));
       const zoomIn = cadSettings.reverseZoomWheel ? e.deltaY > 0 : e.deltaY < 0;
       const factor = zoomIn ? step : 1 / step;
-      const nextZoom = Math.min(20, Math.max(0.02, zoom * factor));
+      const nextZoom = Math.min(250, Math.max(0.02, zoom * factor));
       const worldX = (sx - pan.x) / zoom;
       const worldY = (sy - pan.y) / zoom;
       onChangeZoom(nextZoom);
@@ -1843,7 +1883,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         const vh = el?.clientHeight || 600;
         const bw = Math.max(10, box.maxX - box.minX);
         const bh = Math.max(10, box.maxY - box.minY);
-        const nextZoom = Math.min(20, Math.max(0.02, Math.min((vw - 40) / bw, (vh - 40) / bh)));
+        const nextZoom = Math.min(250, Math.max(0.02, Math.min((vw - 40) / bw, (vh - 40) / bh)));
         onChangeZoom(nextZoom);
         onChangePan({
           x: Math.round((vw - bw * nextZoom) / 2 - box.minX * nextZoom),
@@ -2245,22 +2285,29 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
   };
 
   const renderSingleEntity = (ent: CadEntity, overrideStroke?: string, overrideOpacity?: number, isGhost = false) => {
-    const strokeColor =
+    const baseStroke =
       overrideStroke ??
       (selectedSet.has(ent.id) && !isGhost ? cadSettings.selectionHighlightColor : ent.color);
-    const sw = getDisplayStrokeWidth(ent.strokeWidth);
-    const dash = getStrokeDash(ent);
+    const strokeColor =
+      selectedSet.has(ent.id) && !isGhost
+        ? baseStroke
+        : mapColorForPaperSheet(baseStroke, isPaperSheet, false);
+    const sw = ent.strokeWidth <= 0 ? 0 : getDisplayStrokeWidth(ent.strokeWidth);
+    const dash = sw > 0 ? getStrokeDash(ent) : undefined;
     const pat = ent.hatchPattern;
     const hasHatch = !!pat;
+    const hatchBaseColor = mapColorForPaperSheet(ent.color, isPaperSheet, true);
     const hatchFill =
       pat === 'solid'
-        ? ent.color
+        ? hatchBaseColor
         : pat
-          ? `url(#${hatchPatternId(pat, ent.color, ent.hatchScale ?? 1, ent.hatchAngle ?? 0)})`
+          ? `url(#${hatchPatternId(pat, hatchBaseColor, ent.hatchScale ?? 1, ent.hatchAngle ?? 0)})`
           : undefined;
     const fillVal = hasHatch
       ? hatchFill
-      : ent.fillColor ?? 'none';
+      : ent.fillColor
+        ? mapColorForPaperSheet(ent.fillColor, isPaperSheet, true)
+        : 'none';
     const fillOp = hasHatch
       ? ent.hatchOpacity ?? (pat === 'solid' ? 0.28 : 0.72)
       : ent.fillColor
@@ -2476,9 +2523,12 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         );
       };
 
-      const estW = Math.max(38, label.length * fontSize * 0.62 + 10);
-      const pillH = fontSize + 5;
-      const thinSw = Math.max(0.65, sw * 0.78);
+      const isCompactImportedDim = ent.id.startsWith('mod-dim-') || ent.id.startsWith('lay') || fontSize < 7;
+      const estW = isCompactImportedDim
+        ? Math.max(fontSize * 1.4, label.length * fontSize * 0.58 + 2)
+        : Math.max(38, label.length * fontSize * 0.62 + 10);
+      const pillH = isCompactImportedDim ? fontSize + 1.5 : fontSize + 5;
+      const thinSw = Math.max(0.5, sw * 0.78);
 
       body = (
         <>
@@ -2487,33 +2537,39 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           <line x1={g.ext1Start.x} y1={g.ext1Start.y} x2={g.ext1End.x} y2={g.ext1End.y} stroke="transparent" strokeWidth={10} />
           <line x1={g.ext2Start.x} y1={g.ext2Start.y} x2={g.ext2End.x} y2={g.ext2End.y} stroke="transparent" strokeWidth={10} />
           {/* Extension lines */}
-          <line x1={g.ext1Start.x} y1={g.ext1Start.y} x2={g.ext1End.x} y2={g.ext1End.y} stroke={strokeColor} strokeOpacity={0.8} strokeWidth={thinSw} />
-          <line x1={g.ext2Start.x} y1={g.ext2Start.y} x2={g.ext2End.x} y2={g.ext2End.y} stroke={strokeColor} strokeOpacity={0.8} strokeWidth={thinSw} />
+          <line x1={g.ext1Start.x} y1={g.ext1Start.y} x2={g.ext1End.x} y2={g.ext1End.y} stroke={strokeColor} strokeOpacity={0.85} strokeWidth={thinSw} />
+          <line x1={g.ext2Start.x} y1={g.ext2Start.y} x2={g.ext2End.x} y2={g.ext2End.y} stroke={strokeColor} strokeOpacity={0.85} strokeWidth={thinSw} />
           {/* Main dimension line */}
           <line x1={g.d1.x} y1={g.d1.y} x2={g.d2.x} y2={g.d2.y} stroke={strokeColor} strokeWidth={sw} strokeDasharray={dash} />
           {renderTerminator(g.d1, g.d2, 'arr1')}
           {renderTerminator(g.d2, g.d1, 'arr2')}
-          {/* Rotated measurement label with opaque mask */}
+          {/* Rotated measurement label with tight AutoCAD mask */}
           <g transform={`translate(${g.textPos.x}, ${g.textPos.y}) rotate(${g.textAngleDeg})`}>
-            <rect
-              x={-estW / 2}
-              y={-pillH / 2}
-              width={estW}
-              height={pillH}
-              rx={2}
-              fill={cadSettings.canvasBg || '#000000'}
-              fillOpacity={0.92}
-              stroke={selectedSet.has(ent.id) ? '#38bdf8' : strokeColor}
-              strokeOpacity={selectedSet.has(ent.id) ? 0.9 : 0.35}
-              strokeWidth={Math.max(0.5, thinSw * 0.7)}
-            />
+            {!isCompactImportedDim && (
+              <rect
+                x={-estW / 2}
+                y={-pillH / 2}
+                width={estW}
+                height={pillH}
+                rx={2}
+                fill={cadSettings.canvasBg || '#000000'}
+                fillOpacity={0.92}
+                stroke={selectedSet.has(ent.id) ? '#38bdf8' : strokeColor}
+                strokeOpacity={selectedSet.has(ent.id) ? 0.9 : 0.35}
+                strokeWidth={Math.max(0.5, thinSw * 0.7)}
+              />
+            )}
             <text
               x={0}
               y={fontSize * 0.34}
               textAnchor="middle"
               fill={strokeColor}
+              stroke={isCompactImportedDim ? cadSettings.canvasBg || '#000000' : undefined}
+              strokeWidth={isCompactImportedDim ? Math.max(0.4, fontSize * 0.24) : undefined}
+              strokeLinejoin="round"
+              paintOrder={isCompactImportedDim ? 'stroke fill' : undefined}
               fontSize={fontSize}
-              fontWeight={600}
+              fontWeight={isCompactImportedDim ? 500 : 600}
               fontFamily="IBM Plex Mono, monospace"
             >
               {label}
@@ -3329,6 +3385,17 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     }
 
     const dragSet = dragMove ? new Set(dragMove.ids) : null;
+    const fillBatches = new Map<
+      string,
+      {
+        color: string;
+        fillColor: string;
+        fillOpacity: number;
+        sw: number;
+        dash?: string;
+        dParts: string[];
+      }
+    >();
     const batches = new Map<
       string,
       {color: string; sw: number; dash?: string; dParts: string[]}
@@ -3339,15 +3406,49 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       const layer = layerMap.get(ent.layer);
       if (layer && !layer.visible) continue;
 
+      const isUnselectedInteractive =
+        !selectedSet.has(ent.id) &&
+        !(dragSet && dragSet.has(ent.id)) &&
+        !(stretchDrag && stretchDrag.entityId === ent.id);
+
+      const canBatchFill =
+        isUnselectedInteractive &&
+        ent.type === 'polyline' &&
+        ent.closed &&
+        ent.points.length >= 3 &&
+        Boolean(ent.fillColor) &&
+        !ent.hatchPattern &&
+        !ent.rotation;
+
+      if (canBatchFill) {
+        const sw = ent.strokeWidth <= 0 ? 0 : getDisplayStrokeWidth(ent.strokeWidth);
+        const dash = sw > 0 ? getStrokeDash(ent) : undefined;
+        const fc = mapColorForPaperSheet(ent.fillColor as string, isPaperSheet, true);
+        const sc = mapColorForPaperSheet(ent.color, isPaperSheet, false);
+        const fo = ent.fillOpacity ?? 0.92;
+        const key = `${sc}|${fc}|${fo.toFixed(2)}|${sw.toFixed(2)}|${dash ?? ''}`;
+        let fBucket = fillBatches.get(key);
+        if (!fBucket) {
+          fBucket = {color: sc, fillColor: fc, fillOpacity: fo, sw, dash, dParts: []};
+          fillBatches.set(key, fBucket);
+        }
+        const pts = ent.points;
+        let seg = `M${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}`;
+        for (let i = 1; i < pts.length; i++) {
+          seg += `L${pts[i].x.toFixed(2)},${pts[i].y.toFixed(2)}`;
+        }
+        seg += 'Z';
+        fBucket.dParts.push(seg);
+        continue;
+      }
+
       const canBatch =
+        isUnselectedInteractive &&
         (ent.type === 'line' || ent.type === 'polyline') &&
         ent.points.length >= 2 &&
         !ent.fillColor &&
         !ent.hatchPattern &&
-        !ent.rotation &&
-        !selectedSet.has(ent.id) &&
-        !(dragSet && dragSet.has(ent.id)) &&
-        !(stretchDrag && stretchDrag.entityId === ent.id);
+        !ent.rotation;
 
       if (!canBatch) {
         individual.push(renderEntity(ent));
@@ -3356,10 +3457,11 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
 
       const sw = getDisplayStrokeWidth(ent.strokeWidth);
       const dash = getStrokeDash(ent);
-      const key = `${ent.color}|${sw.toFixed(2)}|${dash ?? ''}`;
+      const sc = mapColorForPaperSheet(ent.color, isPaperSheet, false);
+      const key = `${sc}|${sw.toFixed(2)}|${dash ?? ''}`;
       let bucket = batches.get(key);
       if (!bucket) {
-        bucket = {color: ent.color, sw, dash, dParts: []};
+        bucket = {color: sc, sw, dash, dParts: []};
         batches.set(key, bucket);
       }
 
@@ -3374,6 +3476,25 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         if (ent.closed) seg += 'Z';
         bucket.dParts.push(seg);
       }
+    }
+
+    const batchedFillNodes: React.ReactNode[] = [];
+    let fIdx = 0;
+    for (const fBucket of fillBatches.values()) {
+      batchedFillNodes.push(
+        <path
+          key={`fbatch-${fIdx++}`}
+          d={fBucket.dParts.join('')}
+          fill={fBucket.fillColor}
+          fillOpacity={fBucket.fillOpacity}
+          fillRule="evenodd"
+          stroke={fBucket.sw > 0 ? fBucket.color : 'none'}
+          strokeWidth={fBucket.sw > 0 ? fBucket.sw : undefined}
+          strokeDasharray={fBucket.dash}
+          strokeLinejoin="round"
+          vectorEffect={showLineWeights || fBucket.sw <= 0 ? undefined : 'non-scaling-stroke'}
+        />
+      );
     }
 
     const batchedNodes: React.ReactNode[] = [];
@@ -3394,7 +3515,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       );
     }
 
-    return [...batchedNodes, ...individual];
+    return [...batchedFillNodes, ...batchedNodes, ...individual];
     // Exclude pointerWorld so crosshair movement stays smooth on large DWGs
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -3411,11 +3532,15 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
     measureUnit,
     metersPerPx,
     cadSettings,
+    isPaperSheet,
   ]);
 
-  // Subtle AutoCAD Plot/Layout paper sheet frame when viewing Paper Space layouts
+  // Paper Space printable white sheet bounds (matches AutoCAD / DWG TrueView)
   const paperSheetFrame = useMemo(() => {
     if (!plan.activeLayoutId || plan.activeLayoutId === 'model') return null;
+    if (paperSheetBounds && paperSheetBounds.w > 0 && paperSheetBounds.h > 0) {
+      return paperSheetBounds;
+    }
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -3429,6 +3554,14 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
         if (p.y > maxY) maxY = p.y;
       }
     }
+    if (activeViewports) {
+      for (const vp of activeViewports) {
+        if (vp.x < minX) minX = vp.x;
+        if (vp.y < minY) minY = vp.y;
+        if (vp.x + vp.w > maxX) maxX = vp.x + vp.w;
+        if (vp.y + vp.h > maxY) maxY = vp.y + vp.h;
+      }
+    }
     if (!Number.isFinite(minX)) return null;
     const pad = Math.max(12, Math.max(maxX - minX, maxY - minY) * 0.025);
     return {
@@ -3437,7 +3570,210 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       w: maxX - minX + pad * 2,
       h: maxY - minY + pad * 2,
     };
-  }, [plan.activeLayoutId, plan.entities]);
+  }, [plan.activeLayoutId, plan.entities, paperSheetBounds, activeViewports]);
+
+  // Live clipped Model Space viewports rendered directly inside Paper Space sheets (Plantas!)
+  const paperViewportsRendered = useMemo(() => {
+    if (
+      !isPaperSheet ||
+      !activeViewports?.length ||
+      !modelEntities?.length ||
+      !modelTransform ||
+      modelTransform.scale <= 0
+    ) {
+      return {clipDefs: null as React.ReactNode, nodes: null as React.ReactNode};
+    }
+
+    const buildModelGroupForFrozen = (frozenSet: Set<string> | null) => {
+      const fills = new Map<string, {fc: string; fo: number; dParts: string[]}>();
+      const lines = new Map<string, {sc: string; dash?: string; dParts: string[]}>();
+      const circles: React.ReactNode[] = [];
+      const texts: React.ReactNode[] = [];
+
+      for (const ent of modelEntities) {
+        const layer = layerMap.get(ent.layer);
+        if (layer && !layer.visible) continue;
+        if (frozenSet && frozenSet.has(ent.layer)) continue;
+
+        if (ent.type === 'circle' && ent.points.length >= 2) {
+          const r = Math.hypot(ent.points[1].x - ent.points[0].x, ent.points[1].y - ent.points[0].y);
+          const sc = mapColorForPaperSheet(ent.color, true, false);
+          circles.push(
+            <circle
+              key={`vpc-${ent.id}`}
+              cx={ent.points[0].x}
+              cy={ent.points[0].y}
+              r={r}
+              fill="none"
+              stroke={sc}
+              strokeWidth={0.85}
+              strokeDasharray={getStrokeDash(ent)}
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+          continue;
+        }
+
+        if (ent.type === 'text' && ent.points.length >= 1 && ent.text) {
+          const p = ent.points[0];
+          const tc = mapColorForPaperSheet(ent.color, true, false);
+          const fs = Math.max(0.3, ent.fontSize ?? 2);
+          const anchor =
+            ent.align === 'center' ? 'middle' : ent.align === 'right' ? 'end' : 'start';
+          const rot = ent.rotation ? `rotate(${ent.rotation.toFixed(2)}, ${p.x.toFixed(2)}, ${p.y.toFixed(2)})` : undefined;
+          const linesTxt = ent.text.includes('\n') ? ent.text.split('\n') : [ent.text];
+          texts.push(
+            <text
+              key={`vpt-${ent.id}`}
+              x={p.x}
+              y={p.y}
+              fill={tc}
+              fontSize={fs}
+              textAnchor={anchor}
+              fontFamily="Inter, Arial, sans-serif"
+              transform={rot}
+            >
+              {linesTxt.length === 1
+                ? linesTxt[0]
+                : linesTxt.map((ln, li) => (
+                    <tspan key={li} x={p.x} dy={li === 0 ? 0 : fs * 1.25}>
+                      {ln}
+                    </tspan>
+                  ))}
+            </text>
+          );
+          continue;
+        }
+
+        if ((ent.type === 'polyline' || ent.type === 'line') && ent.points.length >= 2) {
+          const pts = ent.points;
+          if (ent.type === 'polyline' && ent.closed && pts.length >= 3 && ent.fillColor) {
+            const fc = mapColorForPaperSheet(ent.fillColor, true, true);
+            const fo = ent.fillOpacity ?? 0.95;
+            const fKey = `${fc}|${fo.toFixed(2)}`;
+            let b = fills.get(fKey);
+            if (!b) {
+              b = {fc, fo, dParts: []};
+              fills.set(fKey, b);
+            }
+            let seg = `M${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}`;
+            for (let i = 1; i < pts.length; i++) {
+              seg += `L${pts[i].x.toFixed(2)},${pts[i].y.toFixed(2)}`;
+            }
+            seg += 'Z';
+            b.dParts.push(seg);
+            continue;
+          }
+
+          const sc = mapColorForPaperSheet(ent.color, true, false);
+          const dash = getStrokeDash(ent);
+          const lKey = `${sc}|${dash ?? ''}`;
+          let lb = lines.get(lKey);
+          if (!lb) {
+            lb = {sc, dash, dParts: []};
+            lines.set(lKey, lb);
+          }
+          if (ent.type === 'line') {
+            lb.dParts.push(`M${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}L${pts[1].x.toFixed(2)},${pts[1].y.toFixed(2)}`);
+          } else {
+            let seg = `M${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}`;
+            for (let i = 1; i < pts.length; i++) {
+              seg += `L${pts[i].x.toFixed(2)},${pts[i].y.toFixed(2)}`;
+            }
+            if (ent.closed) seg += 'Z';
+            lb.dParts.push(seg);
+          }
+        }
+      }
+
+      const nodes: React.ReactNode[] = [];
+      let idx = 0;
+      for (const b of fills.values()) {
+        nodes.push(
+          <path
+            key={`vpf-${idx++}`}
+            d={b.dParts.join('')}
+            fill={b.fc}
+            fillOpacity={b.fo}
+            fillRule="evenodd"
+            stroke="none"
+          />
+        );
+      }
+      for (const lb of lines.values()) {
+        nodes.push(
+          <path
+            key={`vpl-${idx++}`}
+            d={lb.dParts.join('')}
+            fill="none"
+            stroke={lb.sc}
+            strokeWidth={0.85}
+            strokeDasharray={lb.dash}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        );
+      }
+      return [...nodes, ...circles, ...texts];
+    };
+
+    const cachedBase = buildModelGroupForFrozen(null);
+    const clipDefs: React.ReactNode[] = [];
+    const vpNodes: React.ReactNode[] = [];
+
+    for (const vp of activeViewports) {
+      const clipId = `vpclip-${vp.id}`;
+      clipDefs.push(
+        <clipPath key={clipId} id={clipId}>
+          <rect x={vp.x} y={vp.y} width={vp.w} height={vp.h} />
+        </clipPath>
+      );
+
+      // Compute exact SVG matrix mapping Model canvas coords -> Paper Space viewport rectangle
+      const vpScale = vp.h / Math.max(1e-6, vp.viewHeight);
+      const k = vpScale / modelTransform.scale;
+      const mcPx = modelTransform.pad + (vp.modelCenterX - modelTransform.minX) * modelTransform.scale;
+      const mcPy = modelTransform.pad + (modelTransform.maxY - vp.modelCenterY) * modelTransform.scale;
+      const vcx = vp.x + vp.w / 2;
+      const vcy = vp.y + vp.h / 2;
+      const ct = Math.cos(vp.viewTwistRad || 0);
+      const st = Math.sin(vp.viewTwistRad || 0);
+      const a = k * ct;
+      const b = -k * st;
+      const c = k * st;
+      const d = k * ct;
+      const e = vcx - a * mcPx - c * mcPy;
+      const f = vcy - b * mcPx - d * mcPy;
+
+      const content =
+        vp.frozenLayerIds && vp.frozenLayerIds.length > 0
+          ? buildModelGroupForFrozen(new Set(vp.frozenLayerIds))
+          : cachedBase;
+
+      vpNodes.push(
+        <g key={`vpwrap-${vp.id}`} pointerEvents="none">
+          <g clipPath={`url(#${clipId})`}>
+            <g transform={`matrix(${a.toFixed(6)},${b.toFixed(6)},${c.toFixed(6)},${d.toFixed(6)},${e.toFixed(4)},${f.toFixed(4)})`}>
+              {content}
+            </g>
+          </g>
+          <rect
+            x={vp.x}
+            y={vp.y}
+            width={vp.w}
+            height={vp.h}
+            fill="none"
+            stroke="#334155"
+            strokeWidth={0.85}
+            vectorEffect="non-scaling-stroke"
+          />
+        </g>
+      );
+    }
+
+    return {clipDefs, nodes: vpNodes};
+  }, [isPaperSheet, activeViewports, modelEntities, modelTransform, layerMap]);
 
   const selBoxNode = boxSelect
     ? (() => {
@@ -3504,7 +3840,7 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
       onPointerLeave={() => setPointerInCanvas(false)}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
-      style={{backgroundColor: cadSettings.canvasBg}}
+      style={{backgroundColor: isPaperSheet ? '#5f6368' : cadSettings.canvasBg}}
       className={`relative flex-1 overflow-hidden select-none touch-none ${cursorClass}`}
     >
       <svg
@@ -3550,10 +3886,11 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             );
           })()}
           {hatchDefs.map((d) => renderHatchDef(d.id, d.pattern, d.color, d.scale, d.angle))}
+          {paperViewportsRendered.clipDefs}
         </defs>
 
         <g data-cad-viewport="true" transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-          {showGrid && (
+          {showGrid && !isPaperSheet && (
             <rect
               data-cad-grid="true"
               x={-6000}
@@ -3613,20 +3950,29 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
             )
           )}
 
-          {/* Paper Space Plot Sheet Frame */}
+          {/* Paper Space Printable White Sheet Frame + Live Clipped Viewports */}
           {paperSheetFrame && (
             <g data-cad-grid="true" pointerEvents="none">
+              <rect
+                x={paperSheetFrame.x + 8 / Math.max(0.05, zoom)}
+                y={paperSheetFrame.y + 8 / Math.max(0.05, zoom)}
+                width={paperSheetFrame.w}
+                height={paperSheetFrame.h}
+                fill={isPaperSheet ? '#1f242b' : '#000000'}
+                fillOpacity={0.45}
+              />
               <rect
                 x={paperSheetFrame.x}
                 y={paperSheetFrame.y}
                 width={paperSheetFrame.w}
                 height={paperSheetFrame.h}
-                fill="#0b1017"
-                stroke="#475569"
+                fill={isPaperSheet ? '#ffffff' : '#0b1017'}
+                stroke={isPaperSheet ? '#1e293b' : '#475569'}
                 strokeWidth={1.5 / Math.max(0.05, zoom)}
               />
             </g>
           )}
+          {paperViewportsRendered.nodes}
 
           {renderedEntities}
           {renderInteractivePreviews()}
@@ -4016,6 +4362,60 @@ export const CadCanvas: React.FC<CadCanvasProps> = ({
           </form>
         </div>
       )}
+
+      {/* AutoCAD ViewCube / Compass widget (top-right corner) */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className={`absolute right-3 ${measureResult || areaResult ? 'top-12' : 'top-3'} z-20 flex flex-col items-center gap-1 select-none print:hidden opacity-85 hover:opacity-100 transition-opacity`}
+      >
+        <div className="relative w-16 h-16 flex items-center justify-center">
+          <svg viewBox="0 0 64 64" className="w-16 h-16 pointer-events-none" aria-hidden="true">
+            <circle cx="32" cy="32" r="27" fill="#070a0f" fillOpacity="0.6" stroke="#2d3b4f" strokeWidth="1.2" />
+            <text x="32" y="10" textAnchor="middle" fill="#94a3b8" fontSize="7" fontFamily="IBM Plex Mono, monospace" fontWeight="700">N</text>
+            <text x="32" y="58.5" textAnchor="middle" fill="#64748b" fontSize="7" fontFamily="IBM Plex Mono, monospace">S</text>
+            <text x="58" y="34.5" textAnchor="middle" fill="#64748b" fontSize="7" fontFamily="IBM Plex Mono, monospace">E</text>
+            <text x="6.5" y="34.5" textAnchor="middle" fill="#64748b" fontSize="7" fontFamily="IBM Plex Mono, monospace">O</text>
+          </svg>
+          <button
+            type="button"
+            onClick={() => onFitView?.()}
+            title="Vista Superior — Clic para Zoom Extensión (ZE)"
+            className={`w-9 h-9 rounded-[3px] border text-[9px] font-mono font-bold flex items-center justify-center cursor-pointer transition-colors shadow-inner ${
+              isoPlane !== 'off'
+                ? 'bg-violet-500/20 border-violet-400/70 text-violet-200 hover:bg-violet-500/30'
+                : 'bg-[#121926]/90 border-[#41536e] text-neutral-100 hover:bg-[#1b273a] hover:border-sky-400'
+            }`}
+          >
+            {isoPlane === 'off' ? 'SUP' : isoPlane === 'top' ? 'ISO-S' : isoPlane === 'left' ? 'ISO-I' : 'ISO-D'}
+          </button>
+        </div>
+        <div className="flex items-center gap-0.5">
+          {onCycleIsoPlane && (
+            <button
+              type="button"
+              onClick={onCycleIsoPlane}
+              title="Cambiar plano isométrico (F5)"
+              className={`px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer ${
+                isoPlane !== 'off'
+                  ? 'bg-violet-500/25 border-violet-400/60 text-violet-200'
+                  : 'bg-[#0b1018]/85 border-[#263244] text-neutral-400 hover:text-neutral-100'
+              }`}
+            >
+              ISO
+            </button>
+          )}
+          {onOpenStudio3d && (
+            <button
+              type="button"
+              onClick={onOpenStudio3d}
+              title="Cambiar a Estudio 3D (3D)"
+              className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-[#0b1018]/85 border border-[#263244] text-sky-300 hover:border-sky-400 cursor-pointer"
+            >
+              3D
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* AutoCAD Right-Click Context Menu */}
       {contextMenu && (

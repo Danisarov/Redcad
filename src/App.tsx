@@ -7,6 +7,7 @@ import {Cad3DWorkspace} from './components/Cad3DWorkspace';
 import {CadCanvas, type LiveMeasureInfo} from './components/CadCanvas';
 import {CadSettingsModal} from './components/CadSettingsModal';
 import type {ContextMenuAction} from './components/CanvasContextMenu';
+import {CommandLine, type CommandEntry} from './components/CommandLine';
 import {DrawingTabsBar} from './components/DrawingTabsBar';
 import {HistoryView} from './components/HistoryView';
 import {LoginScreen} from './components/LoginScreen';
@@ -35,6 +36,7 @@ import {
   type BlockKind,
   type CadEntity,
   type CadLayer,
+  type CadLayout,
   type CadTool,
   type HatchPatternType,
   type IsoPlane,
@@ -52,11 +54,12 @@ import {computePlanLayout} from './utils/layout';
 import {calculateBillOfMaterials} from './utils/materials';
 import {convertBodiesToEditableEntities} from './utils/netToEntities';
 import {exportPlanToPDF} from './utils/pdfExport';
+import {exportPlanToDXF} from './utils/dxfExport';
 import {importDwgOrDxfToPlan, type DwgImportProgress} from './utils/dwgImport';
 import {importPdfToPlan} from './utils/pdfImport';
 import {computeDimensionGeometry, formatDimensionLabel} from './utils/dimGeometry';
 import {printPlanWithPlotSettings} from './utils/plotPrint';
-import {getMetersPerPx} from './utils/units';
+import {UNIT_SHORT, formatArea, formatLength, getMetersPerPx, unitToPx} from './utils/units';
 import {
   loadCadSettings,
   saveCadSettings,
@@ -106,6 +109,28 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [dwgProgress, setDwgProgress] = useState<DwgImportProgress | null>(null);
   const [dwgError, setDwgError] = useState<string | null>(null);
+  const [cmdHistory, setCmdHistory] = useState<CommandEntry[]>([
+    {
+      id: 1,
+      text: 'RedCAD listo — escribe un comando (ej: L, PL, C, EQ, DI, LI, LA, PLOT) o usa Ctrl+1 / F2.',
+      kind: 'info',
+      timestamp: new Date().toLocaleTimeString('es-CL', {hour12: false}),
+    },
+  ]);
+  const [cmdExpanded, setCmdExpanded] = useState(false);
+  const cmdInputRef = useRef<HTMLInputElement | null>(null);
+  const lastCoordPtRef = useRef<Point2D>({x: 0, y: 0});
+  const cmdSeqRef = useRef(2);
+
+  const logCmd = useCallback((text: string, kind: 'cmd' | 'info' | 'error' = 'info') => {
+    const entry: CommandEntry = {
+      id: cmdSeqRef.current++,
+      text,
+      kind,
+      timestamp: new Date().toLocaleTimeString('es-CL', {hour12: false}),
+    };
+    setCmdHistory((prev) => [...prev.slice(-119), entry]);
+  }, []);
 
   const [selectedBodyIds, setSelectedBodyIds] = useState<string[]>([]);
   const selectedBodyId = selectedBodyIds[0] ?? null;
@@ -185,31 +210,153 @@ export default function App() {
 
   // AutoCAD Model Space vs Paper Space Layout (Plot viewer)
   const activeLayoutId = activePlan.activeLayoutId ?? 'model';
+  const activeLayout = useMemo(() => {
+    if (activeLayoutId === 'model' || !activePlan.layouts?.length) return null;
+    return activePlan.layouts.find((l) => l.id === activeLayoutId) ?? null;
+  }, [activePlan.layouts, activeLayoutId]);
   const effectivePlan = useMemo(() => {
-    if (activeLayoutId === 'model' || !activePlan.layouts?.length) return activePlan;
-    const found = activePlan.layouts.find((l) => l.id === activeLayoutId);
-    if (!found) return activePlan;
+    if (!activeLayout) return activePlan;
     return {
       ...activePlan,
       bodies: [],
-      entities: found.entities,
+      entities: activeLayout.entities,
       bodiesConvertedToEntities: true,
     };
-  }, [activePlan, activeLayoutId]);
+  }, [activePlan, activeLayout]);
+
+  // All viewports defined across the DWG's Paper Space layouts (for 1-click navigation in both Plantas & Modelo)
+  const primaryPaperLayout = useMemo(() => {
+    const list = activePlan.layouts ?? [];
+    return list.find((l) => l.viewports && l.viewports.length > 0) ?? null;
+  }, [activePlan.layouts]);
+  const quickViewports = activeLayout?.viewports ?? primaryPaperLayout?.viewports ?? [];
 
   const handleSelectLayout = useCallback(
     (layoutId: string) => {
       updateActivePlan((prev) => ({...prev, activeLayoutId: layoutId}), false);
       setSelectedEntityIds([]);
       setSelectedBodyIds([]);
+      logCmd(
+        layoutId === 'model' ? 'Espacio activo: MODELO' : 'Espacio activo: PRESENTACIÓN',
+        'info'
+      );
     },
-    [updateActivePlan]
+    [updateActivePlan, logCmd]
+  );
+
+  const handleCreateLayout = useCallback(() => {
+    if (!canEdit) return;
+    const existing = activePlan.layouts ?? [];
+    const idx = existing.length + 1;
+    const newId = `layout-${Date.now()}`;
+    // Seed a clean ISO A3 frame with title block box in Paper Space (mm)
+    const frameW = 420;
+    const frameH = 297;
+    const margin = 12;
+    const layEntities: CadEntity[] = [
+      {
+        id: `${newId}-border`,
+        type: 'rect',
+        color: '#f1f5f9',
+        strokeWidth: 1.4,
+        lineStyle: 'solid',
+        layer: activeLayerId,
+        points: [
+          {x: margin, y: margin},
+          {x: frameW - margin, y: frameH - margin},
+        ],
+      },
+      {
+        id: `${newId}-titlebox`,
+        type: 'rect',
+        color: '#38bdf8',
+        strokeWidth: 1,
+        lineStyle: 'solid',
+        layer: activeLayerId,
+        points: [
+          {x: frameW - margin - 135, y: frameH - margin - 42},
+          {x: frameW - margin, y: frameH - margin},
+        ],
+      },
+      {
+        id: `${newId}-title`,
+        type: 'text',
+        color: '#f1f5f9',
+        strokeWidth: 1,
+        layer: activeLayerId,
+        points: [{x: frameW - margin - 128, y: frameH - margin - 24}],
+        text: `${activePlan.name} · Hoja ${idx}`,
+        fontSize: 9,
+        fontWeight: 'bold',
+      },
+      {
+        id: `${newId}-meta`,
+        type: 'text',
+        color: '#94a3b8',
+        strokeWidth: 1,
+        layer: activeLayerId,
+        points: [{x: frameW - margin - 128, y: frameH - margin - 10}],
+        text: `Escala: Ajustada · A3 (420×297 mm)`,
+        fontSize: 6.5,
+      },
+    ];
+    const newLayout: CadLayout = {
+      id: newId,
+      name: `Presentación ${idx}`,
+      paperWidth: frameW,
+      paperHeight: frameH,
+      entities: layEntities,
+    };
+    updateActivePlan(
+      (prev) => ({
+        ...prev,
+        layouts: [...(prev.layouts ?? []), newLayout],
+        activeLayoutId: newId,
+      }),
+      true,
+      {action: 'plan_update', summary: `Creó presentación "${newLayout.name}"`}
+    );
+    logCmd(`Presentación creada: ${newLayout.name} (A3)`, 'info');
+  }, [canEdit, activePlan.layouts, activePlan.name, activeLayerId, updateActivePlan, logCmd]);
+
+  const handleDeleteLayout = useCallback(
+    (layoutId: string) => {
+      if (!canEdit) return;
+      updateActivePlan(
+        (prev) => {
+          const next = (prev.layouts ?? []).filter((l) => l.id !== layoutId);
+          return {
+            ...prev,
+            layouts: next,
+            activeLayoutId: prev.activeLayoutId === layoutId ? 'model' : prev.activeLayoutId,
+          };
+        },
+        true,
+        {action: 'plan_update', summary: 'Eliminó una presentación'}
+      );
+      logCmd('Presentación eliminada.', 'info');
+    },
+    [canEdit, updateActivePlan, logCmd]
   );
 
   const fitView = useCallback(() => {
     const el = canvasWrapRef.current;
     const vw = el?.clientWidth || window.innerWidth - 360;
     const vh = el?.clientHeight || window.innerHeight - 200;
+
+    // Fit Paper Space white sheet bounds cleanly when viewing a DWG layout like "Plantas"
+    if (activeLayout?.isPaperSheet && activeLayout.sheetBounds) {
+      const sb = activeLayout.sheetBounds;
+      const bw = Math.max(40, sb.w);
+      const bh = Math.max(40, sb.h);
+      const nextZoom = Math.min(8, Math.max(0.02, Math.min((vw - 44) / bw, (vh - 44) / bh)));
+      setZoom(nextZoom);
+      setPan({
+        x: Math.round((vw - bw * nextZoom) / 2 - sb.x * nextZoom),
+        y: Math.round((vh - bh * nextZoom) / 2 - sb.y * nextZoom),
+      });
+      return;
+    }
 
     if (effectivePlan.bodies.length === 0 && effectivePlan.entities.length === 0) {
       setZoom(1);
@@ -219,20 +366,63 @@ export default function App() {
 
     // Exact entity bounding box for imported DWGs, DXFs, PDFs, blank drawings, and Paper Space layouts
     if (effectivePlan.bodies.length === 0 || effectivePlan.bodiesConvertedToEntities) {
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
+      const xs: number[] = [];
+      const ys: number[] = [];
+      const visibleLayers = new Set(
+        (effectivePlan.layers ?? []).filter((l) => l.visible).map((l) => l.id)
+      );
       for (const ent of effectivePlan.entities) {
+        if (visibleLayers.size > 0 && ent.layer && !visibleLayers.has(ent.layer)) continue;
         for (const p of ent.points) {
           if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
-          if (p.x < minX) minX = p.x;
-          if (p.y < minY) minY = p.y;
-          if (p.x > maxX) maxX = p.x;
-          if (p.y > maxY) maxY = p.y;
+          xs.push(p.x);
+          ys.push(p.y);
         }
       }
-      if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+      if (xs.length === 0) {
+        for (const ent of effectivePlan.entities) {
+          for (const p of ent.points) {
+            if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+            xs.push(p.x);
+            ys.push(p.y);
+          }
+        }
+      }
+      if (xs.length > 0) {
+        let minX: number;
+        let maxX: number;
+        let minY: number;
+        let maxY: number;
+        if (xs.length > 150) {
+          const sxs = [...xs].sort((a, b) => a - b);
+          const sys = [...ys].sort((a, b) => a - b);
+          const q = (arr: number[], f: number) => arr[Math.min(arr.length - 1, Math.max(0, Math.floor((arr.length - 1) * f)))];
+          const qMinX = q(sxs, 0.002);
+          const qMaxX = q(sxs, 0.998);
+          const qMinY = q(sys, 0.002);
+          const qMaxY = q(sys, 0.998);
+          const fullSpanX = Math.max(1e-6, sxs[sxs.length - 1] - sxs[0]);
+          const fullSpanY = Math.max(1e-6, sys[sys.length - 1] - sys[0]);
+          const qSpanX = Math.max(1e-6, qMaxX - qMinX);
+          const qSpanY = Math.max(1e-6, qMaxY - qMinY);
+          // Only discard extreme corrupt outliers so far-apart drawings (Emplazamiento / Bahía de Lota) stay visible!
+          if (fullSpanX > qSpanX * 50 || fullSpanY > qSpanY * 50) {
+            minX = qMinX;
+            maxX = qMaxX;
+            minY = qMinY;
+            maxY = qMaxY;
+          } else {
+            minX = sxs[0];
+            maxX = sxs[sxs.length - 1];
+            minY = sys[0];
+            maxY = sys[sys.length - 1];
+          }
+        } else {
+          minX = Math.min(...xs);
+          maxX = Math.max(...xs);
+          minY = Math.min(...ys);
+          maxY = Math.max(...ys);
+        }
         const bw = Math.max(40, maxX - minX);
         const bh = Math.max(40, maxY - minY);
         const zx = (vw - 56) / bw;
@@ -256,12 +446,50 @@ export default function App() {
       y: Math.round((vh - layout.canvasHeight * nextZoom) / 2),
     });
   }, [
+    activeLayout,
     effectivePlan.bodies.length,
     effectivePlan.entities,
     effectivePlan.bodiesConvertedToEntities,
+    effectivePlan.layers,
     layout.canvasWidth,
     layout.canvasHeight,
   ]);
+
+  const handleFocusViewport = useCallback(
+    (vp: NonNullable<typeof quickViewports>[number]) => {
+      const el = canvasWrapRef.current;
+      const vw = el?.clientWidth || window.innerWidth - 360;
+      const vh = el?.clientHeight || window.innerHeight - 200;
+
+      if (activeLayout?.isPaperSheet) {
+        const bw = Math.max(10, vp.w);
+        const bh = Math.max(10, vp.h);
+        const nextZoom = Math.min(250, Math.max(0.02, Math.min((vw - 48) / bw, (vh - 48) / bh)));
+        setZoom(nextZoom);
+        setPan({
+          x: Math.round((vw - bw * nextZoom) / 2 - vp.x * nextZoom),
+          y: Math.round((vh - bh * nextZoom) / 2 - vp.y * nextZoom),
+        });
+        return;
+      }
+
+      // In Model Space, jump directly onto the exact Model region shown inside that Paper Space viewport!
+      const mt = activePlan.modelTransform;
+      if (!mt || mt.scale <= 0) return;
+      const mcPx = mt.pad + (vp.modelCenterX - mt.minX) * mt.scale;
+      const mcPy = mt.pad + (mt.maxY - vp.modelCenterY) * mt.scale;
+      const viewW = vp.viewHeight * (vp.w / Math.max(1e-4, vp.h));
+      const bwPx = Math.max(10, viewW * mt.scale);
+      const bhPx = Math.max(10, vp.viewHeight * mt.scale);
+      const nextZoom = Math.min(250, Math.max(0.02, Math.min((vw - 48) / bwPx, (vh - 48) / bhPx)));
+      setZoom(nextZoom);
+      setPan({
+        x: Math.round(vw / 2 - mcPx * nextZoom),
+        y: Math.round(vh / 2 - mcPy * nextZoom),
+      });
+    },
+    [activeLayout, activePlan.modelTransform]
+  );
 
   useEffect(() => {
     if (!user) return;
@@ -342,6 +570,16 @@ export default function App() {
       setOrthoMode(true);
     }
   }, []);
+
+  const handleCycleIsoPlane = useCallback(() => {
+    setIsoPlane((prev) => {
+      const order: IsoPlane[] = ['off', 'left', 'top', 'right'];
+      const next = order[(order.indexOf(prev) + 1) % order.length];
+      if (next !== 'off') setOrthoMode(true);
+      logCmd(next === 'off' ? 'ISODRAFT: Desactivado' : `ISODRAFT: Isoplano ${next}`, 'info');
+      return next;
+    });
+  }, [logCmd]);
 
   // Periodic autosave obeying AutoCAD Options interval
   useEffect(() => {
@@ -1051,10 +1289,16 @@ export default function App() {
           `${res.layerCount} capas`,
         ];
         if (res.layoutCount > 0) parts.push(`${res.layoutCount} presentación(es)`);
+        if (res.viewportCount > 0) parts.push(`${res.viewportCount} ventanas de vista`);
         if (res.blockExpandedCount > 0) parts.push(`${res.blockExpandedCount} bloques`);
-        const truncNote = res.truncated ? ' (plano muy denso, limitado a 32.000 trazos)' : '';
+        if (res.dimensionBlockCount > 0) parts.push(`${res.dimensionBlockCount} cotas exactas`);
+        const xrefNote =
+          res.externalImageCount > 0
+            ? ` · ${res.externalImageCount} imagen(es) externa(s) xref (mostradas como marco)`
+            : '';
+        const truncNote = res.truncated ? ' (plano muy denso, limitado a 600.000 trazos)' : '';
         showToast(
-          `${res.format} cargado: ${parts.join(', ')} · Escala: ${res.unitLabel}${truncNote}.`
+          `${res.format} cargado: ${parts.join(', ')} · Escala: ${res.unitLabel}${xrefNote}${truncNote}.`
         );
       } catch (err) {
         console.error(err);
@@ -1189,6 +1433,286 @@ export default function App() {
     [effectivePlan]
   );
 
+  const handleExportDxf = useCallback(async () => {
+    exportPlanToDXF(effectivePlan);
+    logCmd(`Exportado archivo DXF: "${effectivePlan.name}.dxf"`, 'info');
+    showToast(`DXF exportado: "${effectivePlan.name}.dxf" (compatible con AutoCAD).`);
+    await recordAuditEvent({
+      action: 'pdf_export',
+      planId: activePlan.id,
+      planName: activePlan.name,
+      summary: `Exportó plano DXF "${activePlan.name}.dxf"`,
+    });
+  }, [effectivePlan, activePlan.id, activePlan.name, logCmd, showToast, recordAuditEvent]);
+
+  // Real AutoCAD Command Line dispatcher (Spanish + English aliases + coordinates + LIST)
+  const handleExecuteCommand = useCallback(
+    (rawInput: string) => {
+      const trimmed = rawInput.trim();
+      if (!trimmed) {
+        if (lastTool) {
+          handleSelectTool(lastTool);
+          logCmd(`Repitiendo: ${lastTool.toUpperCase()}`, 'cmd');
+        }
+        return;
+      }
+
+      logCmd(`Comando: ${trimmed}`, 'cmd');
+
+      // Direct coordinate input: x,y | @dx,dy | @dist<angle
+      const polarMatch = trimmed.match(/^@(-?\d+(?:[.,]\d+)?)<(-?\d+(?:[.,]\d+)?)$/);
+      const relMatch = trimmed.match(/^@(-?\d+(?:[.,]\d+)?),(-?\d+(?:[.,]\d+)?)$/);
+      const absMatch = trimmed.match(/^(-?\d+(?:[.,]\d+)?),(-?\d+(?:[.,]\d+)?)$/);
+
+      if (polarMatch || relMatch || absMatch) {
+        if (!canEdit) {
+          logCmd('Modo Lector: no puedes dibujar por coordenadas.', 'error');
+          return;
+        }
+        let target: Point2D;
+        if (polarMatch) {
+          const distU = parseFloat(polarMatch[1].replace(',', '.'));
+          const deg = parseFloat(polarMatch[2].replace(',', '.'));
+          const distPx = unitToPx(distU, measureUnit, metersPerPx);
+          const rad = (deg * Math.PI) / 180;
+          target = {
+            x: lastCoordPtRef.current.x + Math.cos(rad) * distPx,
+            y: lastCoordPtRef.current.y - Math.sin(rad) * distPx,
+          };
+        } else if (relMatch) {
+          const dxPx = unitToPx(parseFloat(relMatch[1].replace(',', '.')), measureUnit, metersPerPx);
+          const dyPx = unitToPx(parseFloat(relMatch[2].replace(',', '.')), measureUnit, metersPerPx);
+          target = {
+            x: lastCoordPtRef.current.x + dxPx,
+            y: lastCoordPtRef.current.y - dyPx,
+          };
+        } else {
+          const xPx = unitToPx(parseFloat(absMatch![1].replace(',', '.')), measureUnit, metersPerPx);
+          const yPx = unitToPx(parseFloat(absMatch![2].replace(',', '.')), measureUnit, metersPerPx);
+          target = {x: xPx, y: -yPx};
+        }
+        const from = lastCoordPtRef.current;
+        if (Math.hypot(target.x - from.x, target.y - from.y) > 0.5) {
+          handleAddEntity({
+            id: `ent-${Date.now()}-cmd`,
+            type: 'line',
+            color: activeColor,
+            strokeWidth: activeLineWeight,
+            lineStyle: activeLineStyle,
+            layer: activeLayerId,
+            points: [from, target],
+          });
+          lastCoordPtRef.current = target;
+          const lenPx = Math.hypot(target.x - from.x, target.y - from.y);
+          logCmd(
+            `Línea creada (${formatLength(lenPx, measureUnit, metersPerPx)}) → (${formatLength(target.x, measureUnit, metersPerPx)}, ${formatLength(-target.y, measureUnit, metersPerPx)})`,
+            'info'
+          );
+        } else {
+          lastCoordPtRef.current = target;
+          logCmd(`Punto base fijado en ${trimmed} (${UNIT_SHORT[measureUnit]})`, 'info');
+        }
+        return;
+      }
+
+      const cmd = trimmed.toUpperCase();
+      switch (cmd) {
+        case 'L': case 'LINE': case 'LINEA':
+          handleSelectTool('line'); logCmd('LÍNEA: Haz clic en puntos o escribe @dx,dy / @d<ang', 'info'); break;
+        case 'PL': case 'PLINE': case 'POLILINEA':
+          handleSelectTool('polyline'); logCmd('POLILÍNEA: Clic en vértices (C cerrar, Enter fin)', 'info'); break;
+        case 'REC': case 'RECT': case 'RECTANG': case 'RECTANGLE':
+          handleSelectTool('rect'); break;
+        case 'C': case 'CIRCLE': case 'CIRCULO':
+          handleSelectTool('circle'); break;
+        case 'A': case 'ARC': case 'ARCO':
+          handleSelectTool('arc'); break;
+        case 'POL': case 'POLYGON': case 'POLIGONO':
+          handleSelectTool('polygon'); break;
+        case 'EL': case 'ELLIPSE': case 'ELIPSE':
+          handleSelectTool('ellipse'); break;
+        case 'SMB': case 'H': case 'HATCH': case 'BHATCH': case 'SOMBREADO':
+          handleSelectTool('hatch'); break;
+        case 'REG': case 'REGION':
+          handleSelectTool('region'); break;
+        case 'T': case 'DT': case 'TEXT': case 'TEXTO':
+          handleSelectTool('text'); break;
+        case 'TXM': case 'MT': case 'MTEXT': case 'TEXTOMULT':
+          handleSelectTool('mtext'); break;
+        case 'COTA': case 'DIM': case 'DLI': case 'DAL': case 'ACOTAR':
+          handleSelectTool('dimension'); break;
+        case 'DIR': case 'LE': case 'LEADER': case 'DIRECTRIZ':
+          handleSelectTool('leader'); break;
+        case 'TB': case 'TABLE': case 'TABLA':
+          handleSelectTool('table'); break;
+        case 'IN': case 'BQ': case 'INSERT': case 'BLOQUE':
+          handleSelectTool('block'); break;
+        case 'V': case 'SEL': case 'SELECT': case 'SELECCIONAR':
+          handleSelectTool('select'); break;
+        case 'SA': case 'SELECTALL': case 'TODO': case 'SELECCIONARTODO':
+          setSelectedEntityIds(effectivePlan.entities.map((e) => e.id));
+          setSelectedBodyIds(effectivePlan.bodies.map((b) => b.id));
+          logCmd(`${effectivePlan.entities.length} objeto(s) seleccionados.`, 'info');
+          break;
+        case 'B': case 'E': case 'ERASE': case 'BORRAR': case 'SUPR':
+          if (selectedEntityIds.length > 0 || selectedBodyIds.length > 0) {
+            handleDeleteBodiesAndEntities(selectedBodyIds, selectedEntityIds);
+            logCmd('Objetos seleccionados eliminados.', 'info');
+          } else {
+            handleSelectTool('erase');
+          }
+          break;
+        case 'D': case 'M': case 'MOVE': case 'MOVER': case 'DESPLAZA':
+          handleSelectTool('move'); break;
+        case 'CO': case 'CP': case 'COPY': case 'COPIAR': case 'COPIA':
+          handleSelectTool('copy'); break;
+        case 'EQ': case 'O': case 'OFFSET': case 'DESFASE':
+          handleSelectTool('offset'); break;
+        case 'GI': case 'RO': case 'ROTATE': case 'ROTAR': case 'ROTA':
+          handleSelectTool('rotate'); break;
+        case 'SI': case 'MI': case 'MIRROR': case 'ESPEJO': case 'SIMETRIA':
+          handleSelectTool('mirror'); break;
+        case 'EI': case 'S': case 'STRETCH': case 'ESTIRAR': case 'ESTIRA':
+          handleSelectTool('stretch'); break;
+        case 'AL': case 'EX': case 'EXTEND': case 'ALARGAR': case 'ALARGA':
+          handleSelectTool('extend'); break;
+        case 'RR': case 'TR': case 'TRIM': case 'RECORTAR': case 'RECORTA':
+          handleSelectTool('trim'); break;
+        case 'CHA': case 'CHAMFER': case 'CHAFLAN':
+          handleSelectTool('chamfer'); break;
+        case 'MP': case 'F': case 'FILLET': case 'EMPALME':
+          handleSelectTool('fillet'); break;
+        case 'BR': case 'BREAK': case 'SEPARAR':
+          handleSelectTool('break'); break;
+        case 'DP': case 'X': case 'EXPLODE': case 'DESCOMP':
+          handleModifyAction('explode'); break;
+        case 'ES': case 'SC': case 'SCALE': case 'ESCALA': case 'ESCALA+':
+          handleModifyAction('scale_up'); break;
+        case 'ES-': case 'SC-': case 'ESCALA-':
+          handleModifyAction('scale_down'); break;
+        case 'MA': case 'AR': case 'ARRAY': case 'MATRIZ':
+          handleModifyAction('array'); break;
+        case 'IP': case 'MATCHPROP': case 'IGUALAR':
+          if (selectedEntity) {
+            setActiveColor(selectedEntity.color);
+            setActiveLineWeight(selectedEntity.strokeWidth);
+            if (selectedEntity.lineStyle) setActiveLineStyle(selectedEntity.lineStyle);
+            logCmd('Propiedades igualadas desde el objeto seleccionado.', 'info');
+          } else {
+            logCmd('Selecciona un objeto primero para igualar propiedades.', 'error');
+          }
+          break;
+        case 'DI': case 'DIST': case 'DISTANCIA':
+          handleSelectTool('measure'); break;
+        case 'AA': case 'AREA':
+          handleSelectTool('area'); break;
+        case 'LI': case 'LIST': case 'LISTAR':
+          setCmdExpanded(true);
+          if (selectedEntities.length === 0) {
+            logCmd('LIST: No hay objetos seleccionados.', 'error');
+          } else {
+            selectedEntities.slice(0, 8).forEach((ent) => {
+              const m = measureEntity(ent);
+              const details: string[] = [
+                `${ent.type.toUpperCase()}`,
+                `Capa=${ent.layer}`,
+                `Color=${ent.color}`,
+              ];
+              if (m.lengthPx > 0) details.push(`Long=${formatLength(m.lengthPx, measureUnit, metersPerPx)}`);
+              if (m.areaPx2 && m.areaPx2 > 0) details.push(`Área=${formatArea(m.areaPx2, measureUnit, metersPerPx)}`);
+              if (m.radiusPx) details.push(`R=${formatLength(m.radiusPx, measureUnit, metersPerPx)}`);
+              if (m.angleDeg !== undefined) details.push(`∠=${m.angleDeg.toFixed(1)}°`);
+              logCmd(`  · ${details.join(' | ')}`, 'info');
+            });
+            if (selectedEntities.length > 8) {
+              logCmd(`  … y ${selectedEntities.length - 8} objeto(s) más.`, 'info');
+            }
+          }
+          break;
+        case 'Z': case 'ZE': case 'ZOOM': case 'ZOOMEXT':
+          fitView(); logCmd('Zoom extensión aplicado.', 'info'); break;
+        case 'ZW': case 'ZV': case 'ZOOMVENT':
+          handleSelectTool('zoom_window'); break;
+        case 'P': case 'PAN': case 'ENC': case 'ENCUADRE':
+          handleSelectTool('pan'); break;
+        case 'LA': case 'LAYER': case 'CAPA': case 'CAPAS':
+          setShowLayersModal(true); break;
+        case 'PR': case 'PROP': case 'PROPERTIES': case 'CH': case 'PROPIEDADES':
+          setInspectorCollapsed((c) => !c); break;
+        case 'OP': case 'OPTIONS': case 'CONFIG': case 'OPCIONES':
+          setShowSettingsModal(true); break;
+        case 'CAL': case 'QC': case 'QUICKCALC': case 'CALCULADORA':
+          setShowCalcModal(true); break;
+        case 'PLOT': case 'PRINT': case 'IMPRIMIR': case 'PLOTEAR':
+          setShowPlotModal(true); break;
+        case 'DXF': case 'DXFOUT': case 'EXPORTDXF':
+          void handleExportDxf(); break;
+        case 'PDF': case 'PDFOUT': case 'EXPORTPDF':
+          void handleExportPdf(); break;
+        case 'U': case 'UNDO': case 'DESHACER':
+          undo(); logCmd('Acción deshecha.', 'info'); break;
+        case 'REDO': case 'REHACER':
+          redo(); logCmd('Acción rehecha.', 'info'); break;
+        case 'SAVE': case 'QSAVE': case 'QS': case 'GUARDAR':
+          saveNow(); logCmd('Plano guardado.', 'info'); break;
+        case 'NEW': case 'QNEW': case 'NUEVO':
+          handleNewBlankDrawing(); break;
+        case 'MODEL': case 'MODELO':
+          handleSelectLayout('model'); break;
+        case 'LAYOUT': case 'HOJA': case 'PRESENTACION':
+          handleCreateLayout(); break;
+        case '3D': case '3DORBIT': case 'ESTUDIO3D':
+          setActiveView('studio3d'); break;
+        case 'GRID': case 'F7': case 'REJILLA':
+          setShowGrid((g) => !g); break;
+        case 'ORTHO': case 'F8': case 'ORTO':
+          setOrthoMode((o) => !o); break;
+        case 'OS': case 'F9': case 'OSNAP':
+          setSnapEnabled((s) => !s); break;
+        case 'ISO': case 'F5': case 'ISODRAFT':
+          handleCycleIsoPlane(); break;
+        case 'LWT': case 'ESPESOR':
+          setShowLineWeights((v) => !v); break;
+        case 'HELP': case '?': case 'AYUDA':
+          setShowTutorialModal(true); break;
+        default:
+          logCmd(`Comando desconocido: "${trimmed}". Escribe AYUDA o L, PL, C, EQ, DI, LI, LA, PLOT.`, 'error');
+          break;
+      }
+    },
+    [
+      lastTool,
+      handleSelectTool,
+      logCmd,
+      canEdit,
+      measureUnit,
+      metersPerPx,
+      handleAddEntity,
+      activeColor,
+      activeLineWeight,
+      activeLineStyle,
+      activeLayerId,
+      effectivePlan.entities,
+      effectivePlan.bodies,
+      selectedEntityIds,
+      selectedBodyIds,
+      selectedEntities,
+      selectedEntity,
+      handleDeleteBodiesAndEntities,
+      handleModifyAction,
+      fitView,
+      handleExportDxf,
+      handleExportPdf,
+      undo,
+      redo,
+      saveNow,
+      handleNewBlankDrawing,
+      handleSelectLayout,
+      handleCreateLayout,
+      handleCycleIsoPlane,
+    ]
+  );
+
   const handleToggleOsnapMode = useCallback((mode: OsnapMode) => {
     setOsnapSettings((prev) => ({...prev, [mode]: !prev[mode]}));
   }, []);
@@ -1245,6 +1769,16 @@ export default function App() {
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.key === '1') {
+        e.preventDefault();
+        setInspectorCollapsed((c) => !c);
+        return;
+      }
+      if (e.key === 'F2') {
+        e.preventDefault();
+        setCmdExpanded((v) => !v);
+        return;
+      }
       if (e.key === 'F5') {
         e.preventDefault();
         setIsoPlane((prev) => {
@@ -1350,6 +1884,7 @@ export default function App() {
         onImportDwg={handleImportDwg}
         onClearCanvas={handleClearCanvas}
         onExportPdf={() => handleExportPdf()}
+        onExportDxf={handleExportDxf}
         onExportRaster={handleExportRaster}
         onPrint={() => setShowPlotModal(true)}
         onOpenAbout={() => setShowAboutModal(true)}
@@ -1401,7 +1936,25 @@ export default function App() {
             onModifyAction={handleModifyAction}
             onOpenCalculator={() => setShowCalcModal(true)}
             onImportPdf={canEdit ? handleImportPdf : undefined}
-            onZoomIn={() => setZoom((z) => Math.min(20, z * 1.25))}
+            onImportDwg={canEdit ? handleImportDwg : undefined}
+            onExportDxf={handleExportDxf}
+            onExportPdf={() => handleExportPdf()}
+            onExportRaster={handleExportRaster}
+            onExportJson={() => exportPlanJson(activePlan)}
+            onOpenPlot={() => setShowPlotModal(true)}
+            onOpenSettings={() => setShowSettingsModal(true)}
+            onOpenStudio3d={() => setActiveView('studio3d')}
+            onOpenTutorial={() => setShowTutorialModal(true)}
+            onToggleInspector={() => setInspectorCollapsed((c) => !c)}
+            onToggleGrid={() => setShowGrid((g) => !g)}
+            showGrid={showGrid}
+            onToggleLineWeights={() => setShowLineWeights((v) => !v)}
+            showLineWeights={showLineWeights}
+            isoPlane={isoPlane}
+            onCycleIsoPlane={handleCycleIsoPlane}
+            onToggleCommandHistory={() => setCmdExpanded((v) => !v)}
+            onCreateLayout={canEdit ? handleCreateLayout : undefined}
+            onZoomIn={() => setZoom((z) => Math.min(250, z * 1.25))}
             onZoomOut={() => setZoom((z) => Math.max(0.02, z / 1.25))}
             onFitView={fitView}
             isNetDrawing={isNetDrawing}
@@ -1454,8 +2007,51 @@ export default function App() {
                 hasClipboard={clipboardEntities.length > 0}
                 onContextAction={handleContextAction}
                 onOpenSettings={() => setShowSettingsModal(true)}
+                onFitView={fitView}
+                onCycleIsoPlane={handleCycleIsoPlane}
+                onOpenStudio3d={() => setActiveView('studio3d')}
                 readOnly={isViewer}
+                modelEntities={activePlan.entities}
+                modelTransform={activePlan.modelTransform}
+                activeViewports={activeLayout?.viewports}
+                isPaperSheet={Boolean(activeLayout?.isPaperSheet)}
+                paperSheetBounds={activeLayout?.sheetBounds}
               />
+
+              {/* Compact AutoCAD Viewport Quick-Jump bar (Plantas / Model Space views) */}
+              {quickViewports.length > 0 && (
+                <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1 bg-[#0b1018]/90 border border-[#2a3444] rounded px-1.5 py-1 shadow-lg backdrop-blur-sm max-w-[85%] overflow-x-auto print:hidden">
+                  <button
+                    type="button"
+                    onClick={fitView}
+                    className="px-2 py-0.5 rounded text-[10.5px] font-medium text-neutral-200 hover:bg-[#1b2434] whitespace-nowrap cursor-pointer"
+                    title="Ver todo el plano"
+                  >
+                    Todo
+                  </button>
+                  {primaryPaperLayout && activeLayoutId === 'model' && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectLayout(primaryPaperLayout.id)}
+                      className="px-2 py-0.5 rounded text-[10.5px] font-medium bg-amber-500/20 text-amber-200 border border-amber-400/40 hover:bg-amber-500/30 whitespace-nowrap cursor-pointer"
+                      title={`Abrir hoja de presentación "${primaryPaperLayout.name}"`}
+                    >
+                      Ver hoja: {primaryPaperLayout.name}
+                    </button>
+                  )}
+                  {quickViewports.map((vp, idx) => (
+                    <button
+                      key={vp.id}
+                      type="button"
+                      onClick={() => handleFocusViewport(vp)}
+                      className="px-2 py-0.5 rounded text-[10.5px] font-medium text-sky-200 hover:bg-sky-500/20 border border-sky-400/25 whitespace-nowrap cursor-pointer"
+                      title={`Acercar a ${vp.name || `Vista ${idx + 1}`}`}
+                    >
+                      {vp.name || `Vista ${idx + 1}`}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {toastMsg && (
                 <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded bg-[#0c1522]/95 border border-sky-400/50 text-sky-100 text-xs shadow-xl pointer-events-none print:hidden">
@@ -1505,6 +2101,15 @@ export default function App() {
             />
           </div>
 
+          <CommandLine
+            history={cmdHistory}
+            expanded={cmdExpanded}
+            onToggleExpanded={() => setCmdExpanded((v) => !v)}
+            onExecute={handleExecuteCommand}
+            activePrompt={activeTool !== 'select' ? activeTool.toUpperCase() : undefined}
+            inputRef={cmdInputRef}
+          />
+
           <DrawingTabsBar
             plans={plans}
             activePlanId={activePlanId}
@@ -1514,6 +2119,8 @@ export default function App() {
             layouts={activePlan.layouts}
             activeLayoutId={activeLayoutId}
             onSelectLayout={handleSelectLayout}
+            onCreateLayout={canEdit ? handleCreateLayout : undefined}
+            onDeleteLayout={canEdit ? handleDeleteLayout : undefined}
             readOnly={isViewer}
           />
 

@@ -263,12 +263,42 @@ export interface CadEntity {
   dimAutoText?: boolean; // when true (or omitted), text computes live from geometry & unit
 }
 
+export interface CadViewport {
+  id: string;
+  name?: string;
+  /** Paper-space rectangle in layout canvas coordinates */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Raw Model Space window shown inside this viewport */
+  modelCenterX: number;
+  modelCenterY: number;
+  viewHeight: number;
+  viewTwistRad: number;
+  /** Optional RedCAD layer IDs frozen specifically inside this viewport */
+  frozenLayerIds?: string[];
+}
+
+export interface CadModelTransform {
+  minX: number;
+  maxY: number;
+  scale: number;
+  pad: number;
+}
+
 export interface CadLayout {
   id: string;
   name: string;
   paperWidth: number;
   paperHeight: number;
   entities: CadEntity[];
+  /** Live AutoCAD Paper Space viewports pointing into Model Space */
+  viewports?: CadViewport[];
+  /** White printable paper sheet rectangle in layout canvas coordinates */
+  sheetBounds?: {x: number; y: number; w: number; h: number};
+  /** True when rendered as an AutoCAD white printable sheet on gray desk */
+  isPaperSheet?: boolean;
 }
 
 export interface NetPlan {
@@ -296,6 +326,8 @@ export interface NetPlan {
   measureUnit?: MeasureUnit;
   /** Custom world scale: meters per canvas pixel */
   metersPerPx?: number;
+  /** Exact raw-DWG -> canvas transform for Model Space (used by Paper Space viewports) */
+  modelTransform?: CadModelTransform;
   /** Optional raster background for scanned PDFs */
   pdfBackgroundDataUrl?: string;
   pdfBackgroundWidth?: number;

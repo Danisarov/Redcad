@@ -20,9 +20,56 @@ import {
   handleFirestoreError,
 } from '../lib/firebase';
 import {DEFAULT_LAYERS, type NetPlan} from '../types/net';
+import {
+  clearAllFullPlansFromIdb,
+  deleteFullPlanFromIdb,
+  loadAllFullPlansFromIdb,
+  saveFullPlanToIdb,
+} from '../utils/idbPlans';
 
 const STORAGE_KEY = 'alimar_redcad_plans_v1';
 const ACTIVE_KEY = 'alimar_redcad_active_plan_v1';
+
+function isRichPlan(plan: NetPlan): boolean {
+  return (
+    plan.entities.length > 600 ||
+    (plan.layers?.length ?? 0) > 40 ||
+    (plan.layouts?.length ?? 0) > 0 ||
+    Boolean(plan.bodiesConvertedToEntities) ||
+    typeof plan.metersPerPx === 'number' ||
+    Boolean(plan.measureUnit)
+  );
+}
+
+function makeLocalStorageStub(plan: NetPlan): NetPlan {
+  if (plan.entities.length <= 600 && !(plan.layouts && plan.layouts.length > 0)) {
+    return plan;
+  }
+  return {
+    ...plan,
+    entities: [],
+    layouts: undefined,
+  };
+}
+
+function mergeCloudWithRich(cloud: NetPlan, rich: NetPlan | undefined): NetPlan {
+  if (!rich) return cloud;
+  const keepEntities = rich.entities.length >= cloud.entities.length;
+  const keepLayers = (rich.layers?.length ?? 0) >= (cloud.layers?.length ?? 0);
+  const keepLayouts = (rich.layouts?.length ?? 0) > 0;
+  const keepBodies = rich.bodies.length > cloud.bodies.length;
+  return {
+    ...cloud,
+    bodies: keepBodies ? rich.bodies : cloud.bodies,
+    entities: keepEntities ? rich.entities : cloud.entities,
+    layers: keepLayers ? (rich.layers ?? DEFAULT_LAYERS) : (cloud.layers ?? DEFAULT_LAYERS),
+    layouts: keepLayouts ? rich.layouts : cloud.layouts,
+    activeLayoutId: rich.activeLayoutId ?? cloud.activeLayoutId,
+    bodiesConvertedToEntities: rich.bodiesConvertedToEntities ?? cloud.bodiesConvertedToEntities,
+    measureUnit: rich.measureUnit ?? cloud.measureUnit,
+    metersPerPx: rich.metersPerPx ?? cloud.metersPerPx,
+  };
+}
 
 function loadInitialPlans(): NetPlan[] {
   try {
@@ -65,19 +112,69 @@ export function usePlansStorage() {
   const [historyFuture, setHistoryFuture] = useState<NetPlan[]>([]);
   const isFirstRender = useRef(true);
   const saveTimerRef = useRef<number | null>(null);
+  const idbSaveTimerRef = useRef<number | null>(null);
   const hasSeededCloudRef = useRef(false);
+  // Holds full high-density DWG/DXF/PDF plans (>600 entities, >40 layers, layouts, exact scale)
+  // so Firestore onSnapshot (capped by 600-entity/1MB rules) NEVER overwrites them!
+  const richPlansRef = useRef<Map<string, NetPlan>>(new Map());
+  const plansRef = useRef<NetPlan[]>(plans);
+  plansRef.current = plans;
 
   const activePlan =
     plans.find((p) => p.id === activePlanId) ?? plans[0] ?? INITIAL_PLANS[0];
 
-  // Persist locally on every change for guaranteed offline safety
+  const scheduleIdbSave = useCallback((plan: NetPlan) => {
+    if (!isRichPlan(plan)) return;
+    richPlansRef.current.set(plan.id, plan);
+    if (idbSaveTimerRef.current) {
+      window.clearTimeout(idbSaveTimerRef.current);
+    }
+    idbSaveTimerRef.current = window.setTimeout(() => {
+      void saveFullPlanToIdb(plan);
+    }, 600);
+  }, []);
+
+  // Hydrate full high-density plans from IndexedDB on startup
+  useEffect(() => {
+    let cancelled = false;
+    void loadAllFullPlansFromIdb().then((fullPlans) => {
+      if (cancelled || fullPlans.length === 0) return;
+      for (const fp of fullPlans) {
+        if (!fp?.id) continue;
+        // Do not clobber a newer in-memory copy already loaded in this session
+        if (!richPlansRef.current.has(fp.id)) {
+          richPlansRef.current.set(fp.id, fp);
+        }
+      }
+      setPlans((curr) => {
+        const seen = new Set<string>();
+        const merged = curr.map((p) => {
+          seen.add(p.id);
+          const rich = richPlansRef.current.get(p.id);
+          return rich ? mergeCloudWithRich(p, rich) : p;
+        });
+        for (const fp of fullPlans) {
+          if (fp?.id && !seen.has(fp.id)) {
+            merged.push(fp);
+          }
+        }
+        return merged;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist lightweight metadata locally on every change (huge plans live in IndexedDB)
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;
       return;
     }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(plans));
+      const compact = plans.map(makeLocalStorageStub);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
       localStorage.setItem(ACTIVE_KEY, activePlanId);
       setLastSavedAt(
         new Date().toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit'})
@@ -93,7 +190,24 @@ export function usePlansStorage() {
       const safeId = sanitizePlanId(plan.id);
       const ref = doc(db, 'plans', safeId);
       const cleanBodies = plan.bodies.slice(0, 120).map((b) => ({...b}));
-      const cleanEntities = plan.entities.slice(0, 600).map((e) => ({...e}));
+      // Keep Firestore payload strictly inside 600-entity / 40-layer / 1MB limits.
+      // High-density DWG/DXF plans store full geometry in richPlansRef + IndexedDB.
+      let cleanEntities: NetPlan['entities'];
+      if (plan.entities.length > 600) {
+        const compactPreview: NetPlan['entities'] = [];
+        for (const e of plan.entities) {
+          if (compactPreview.length >= 100) break;
+          if (e.points.length <= 16) compactPreview.push({...e});
+        }
+        cleanEntities = compactPreview;
+        try {
+          if (JSON.stringify(cleanEntities).length > 120000) cleanEntities = [];
+        } catch {
+          cleanEntities = [];
+        }
+      } else {
+        cleanEntities = plan.entities.map((e) => ({...e}));
+      }
       const cleanLayers = (plan.layers ?? DEFAULT_LAYERS).slice(0, 40).map((l) => ({...l}));
 
       const commonFields = {
@@ -115,6 +229,7 @@ export function usePlansStorage() {
         updatedAt: serverTimestamp(),
       };
 
+      const isHeavyLocal = plan.entities.length > 600 || (plan.layouts?.length ?? 0) > 0;
       try {
         if (isNew) {
           await setDoc(ref, {
@@ -128,7 +243,7 @@ export function usePlansStorage() {
         } else {
           await updateDoc(ref, commonFields);
         }
-        setSyncStatus('Sincronizado');
+        setSyncStatus(isHeavyLocal ? 'DWG local completo' : 'Sincronizado');
         setLastSavedAt(
           new Date().toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit'})
         );
@@ -143,9 +258,9 @@ export function usePlansStorage() {
             ownerEmail: user.email.slice(0, 160),
             createdAt: serverTimestamp(),
           });
-          setSyncStatus('Sincronizado');
+          setSyncStatus(isHeavyLocal ? 'DWG local completo' : 'Sincronizado');
         } else {
-          setSyncStatus('En caché local');
+          setSyncStatus(isHeavyLocal ? 'DWG local completo' : 'En caché local');
           if (navigator.onLine) {
             try {
               handleFirestoreError(err, OperationType.WRITE, `plans/${safeId}`);
@@ -187,6 +302,7 @@ export function usePlansStorage() {
           }
           return;
         }
+        const currentById = new Map(plansRef.current.map((p) => [p.id, p]));
         const cloudPlans: NetPlan[] = snap.docs.map((d) => {
           const data = d.data() as Record<string, unknown>;
           const updatedAtVal = data.updatedAt as {toDate?: () => Date} | string | undefined;
@@ -196,7 +312,7 @@ export function usePlansStorage() {
               : typeof updatedAtVal === 'string'
                 ? updatedAtVal
                 : new Date().toISOString();
-          return {
+          const cloudPlan: NetPlan = {
             id: d.id,
             name: String(data.name ?? 'Plano'),
             vessel: String(data.vessel ?? ''),
@@ -217,8 +333,22 @@ export function usePlansStorage() {
             lastEditedByEmail: String(data.lastEditedByEmail ?? ''),
             updatedAt: iso,
           };
+          const richLocal = richPlansRef.current.get(d.id) ?? currentById.get(d.id);
+          if (richLocal && isRichPlan(richLocal)) {
+            return mergeCloudWithRich(cloudPlan, richLocal);
+          }
+          return cloudPlan;
         });
-        setPlans(cloudPlans);
+
+        // Also keep any freshly added in-memory rich plan whose Firestore doc hasn't echoed back yet
+        const cloudIds = new Set(cloudPlans.map((p) => p.id));
+        const pendingLocal: NetPlan[] = [];
+        for (const [id, rp] of richPlansRef.current.entries()) {
+          if (!cloudIds.has(id) && currentById.has(id)) {
+            pendingLocal.push(rp);
+          }
+        }
+        setPlans([...pendingLocal, ...cloudPlans]);
         setSyncStatus(navigator.onLine ? 'Sincronizado' : 'Offline');
       },
       (err) => {
@@ -236,6 +366,9 @@ export function usePlansStorage() {
 
   const scheduleCloudSync = useCallback(
     (updated: NetPlan, auditSummary?: {action: 'plan_update' | 'body_edit' | 'cad_edit'; summary: string}) => {
+      if (isRichPlan(updated)) {
+        scheduleIdbSave(updated);
+      }
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
       }
@@ -252,7 +385,7 @@ export function usePlansStorage() {
         }
       }, 1200);
     },
-    [pushPlanToCloud, recordAuditEvent]
+    [pushPlanToCloud, recordAuditEvent, scheduleIdbSave]
   );
 
   const selectPlan = useCallback((id: string) => {
@@ -330,6 +463,11 @@ export function usePlansStorage() {
         ownerUid: user?.uid,
         ownerEmail: user?.email ?? undefined,
       };
+      // Store FULL plan synchronously BEFORE Firestore push so onSnapshot never clobbers it!
+      if (isRichPlan(prepared)) {
+        richPlansRef.current.set(safeId, prepared);
+        void saveFullPlanToIdb(prepared);
+      }
       setPlans((prev) => [prepared, ...prev]);
       setActivePlanId(prepared.id);
       setHistoryPast([]);
@@ -364,6 +502,8 @@ export function usePlansStorage() {
     (id: string) => {
       if (plans.length <= 1) return;
       const target = plans.find((p) => p.id === id);
+      richPlansRef.current.delete(id);
+      void deleteFullPlanFromIdb(id);
       setPlans((prev) => {
         const filtered = prev.filter((p) => p.id !== id);
         if (activePlanId === id && filtered.length > 0) {
@@ -392,12 +532,17 @@ export function usePlansStorage() {
       saveTimerRef.current = null;
     }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(plans));
+      const compact = plans.map(makeLocalStorageStub);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
       localStorage.setItem(ACTIVE_KEY, activePlanId);
     } catch {
       // ignore storage errors
     }
     if (activePlan) {
+      if (isRichPlan(activePlan)) {
+        richPlansRef.current.set(activePlan.id, activePlan);
+        void saveFullPlanToIdb(activePlan);
+      }
       setSyncStatus('Guardando...');
       void pushPlanToCloud(activePlan, false);
     }
@@ -405,6 +550,8 @@ export function usePlansStorage() {
 
   const resetToDefault = useCallback(() => {
     const initial = INITIAL_PLANS[0];
+    richPlansRef.current.clear();
+    void clearAllFullPlansFromIdb();
     setPlans(INITIAL_PLANS);
     setActivePlanId(initial.id);
     setHistoryPast([]);
@@ -448,6 +595,10 @@ export function usePlansStorage() {
           layers: Array.isArray(parsed.layers) ? parsed.layers : DEFAULT_LAYERS,
           updatedAt: new Date().toISOString(),
         };
+        if (isRichPlan(imported)) {
+          richPlansRef.current.set(imported.id, imported);
+          void saveFullPlanToIdb(imported);
+        }
         setPlans((prev) => [imported, ...prev]);
         setActivePlanId(imported.id);
         setHistoryPast([]);

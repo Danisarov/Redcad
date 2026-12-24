@@ -11,6 +11,8 @@ interface DrawingTabsBarProps {
   layouts?: CadLayout[];
   activeLayoutId?: string;
   onSelectLayout?: (layoutId: string) => void;
+  onCreateLayout?: () => void;
+  onDeleteLayout?: (layoutId: string) => void;
   readOnly?: boolean;
 }
 
@@ -23,9 +25,11 @@ export const DrawingTabsBar: React.FC<DrawingTabsBarProps> = ({
   layouts,
   activeLayoutId = 'model',
   onSelectLayout,
+  onCreateLayout,
+  onDeleteLayout,
   readOnly = false,
 }) => {
-  const hasLayouts = Boolean(layouts && layouts.length > 0 && onSelectLayout);
+  const showSpaceBar = Boolean(onSelectLayout && ((layouts && layouts.length > 0) || onCreateLayout));
 
   return (
     <div
@@ -81,9 +85,9 @@ export const DrawingTabsBar: React.FC<DrawingTabsBarProps> = ({
       </div>
 
       {/* AutoCAD-style Model Space / Paper Space Layout (Plot Viewer) switcher */}
-      {hasLayouts && layouts && onSelectLayout && (
+      {showSpaceBar && onSelectLayout && (
         <div
-          className="flex items-center gap-0.5 shrink-0 border-l border-[#1d232d] pl-2 overflow-x-auto max-w-[48%]"
+          className="flex items-center gap-0.5 shrink-0 border-l border-[#1d232d] pl-2 overflow-x-auto max-w-[58%]"
           aria-label="Espacio de modelo y presentaciones"
         >
           <button
@@ -98,25 +102,48 @@ export const DrawingTabsBar: React.FC<DrawingTabsBarProps> = ({
           >
             Modelo
           </button>
-          {layouts.map((lay) => {
+          {(layouts ?? []).map((lay) => {
             const isLayActive = activeLayoutId === lay.id;
+            const vpCount = lay.viewports?.length ?? 0;
             return (
-              <button
+              <div
                 key={lay.id}
-                type="button"
-                onClick={() => onSelectLayout(lay.id)}
-                title={`Presentación / Ploteo: ${lay.name} (${lay.entities.length} elementos)`}
-                className={`flex items-center gap-1 h-[20px] px-2.5 rounded text-[10.5px] font-medium whitespace-nowrap cursor-pointer border transition-colors ${
+                className={`group flex items-center gap-1 h-[20px] px-2.5 rounded text-[10.5px] font-medium whitespace-nowrap cursor-pointer border transition-colors ${
                   isLayActive
-                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
-                    : 'bg-[#0b1018] text-neutral-400 border-transparent hover:text-neutral-200 hover:bg-[#121926]'
+                    ? 'bg-white text-slate-900 border-slate-300 shadow-sm'
+                    : 'bg-[#0b1018] text-neutral-300 border-transparent hover:text-white hover:bg-[#151d2b]'
                 }`}
+                onClick={() => onSelectLayout(lay.id)}
+                title={`Hoja de presentación / ploteo: ${lay.name}${vpCount > 0 ? ` · ${vpCount} ventana(s) de vista` : ''} (${lay.entities.length} elementos)`}
               >
                 <LayoutTemplate className="w-3 h-3 shrink-0" />
-                <span className="max-w-[120px] truncate">{lay.name}</span>
-              </button>
+                <span className="max-w-[140px] truncate">{lay.name}</span>
+                {!readOnly && onDeleteLayout && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteLayout(lay.id);
+                    }}
+                    title="Eliminar presentación"
+                    className="p-0.5 rounded hover:bg-red-500/20 text-neutral-500 hover:text-red-300 opacity-60 group-hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
             );
           })}
+          {!readOnly && onCreateLayout && (
+            <button
+              type="button"
+              onClick={onCreateLayout}
+              title="Nueva hoja de Presentación / Ploteo (LAYOUT)"
+              className="flex items-center justify-center w-5 h-[20px] rounded text-neutral-400 hover:text-amber-300 hover:bg-[#151c27] cursor-pointer shrink-0"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          )}
         </div>
       )}
     </div>

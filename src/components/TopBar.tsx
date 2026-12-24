@@ -41,6 +41,7 @@ interface TopBarProps {
   onImportDwg: (file: File) => Promise<void>;
   onClearCanvas: () => void;
   onExportPdf: () => void;
+  onExportDxf?: () => void;
   onExportRaster: (mode: RasterExportMode) => void;
   onPrint: () => void;
   onOpenAbout: () => void;
@@ -64,6 +65,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onImportDwg,
   onClearCanvas,
   onExportPdf,
+  onExportDxf,
   onExportRaster,
   onPrint,
   onOpenAbout,
@@ -278,6 +280,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <FileSpreadsheet className="w-3.5 h-3.5 text-red-400" />
                   PDF vectorial
                 </button>
+                {onExportDxf && (
+                  <button onClick={() => { onExportDxf(); setOpenMenu(null); }} className="w-full px-3 py-1.5 text-left text-emerald-200 hover:bg-[#161c26] flex items-center gap-2 cursor-pointer font-medium">
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                    AutoCAD DXF (.dxf)
+                  </button>
+                )}
                 <button onClick={() => { onExportRaster('png-transparent'); setOpenMenu(null); }} className="w-full px-3 py-1.5 text-left text-neutral-200 hover:bg-[#161c26] flex items-center gap-2 cursor-pointer">
                   <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
                   PNG sin fondo (transparente)

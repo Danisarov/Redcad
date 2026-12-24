@@ -22,6 +22,7 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
   '.pdf': 'application/pdf',
   '.webmanifest': 'application/manifest+json',
 };

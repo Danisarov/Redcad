@@ -12,6 +12,9 @@ export interface DwgImportResult {
   layerCount: number;
   layoutCount: number;
   blockExpandedCount: number;
+  externalImageCount: number;
+  dimensionBlockCount: number;
+  viewportCount: number;
   format: 'DWG' | 'DXF';
   version?: string;
   unitLabel: string;
@@ -59,6 +62,9 @@ export async function importDwgOrDxfToPlan(
           layerCount: msg.layerCount,
           layoutCount: msg.layoutCount,
           blockExpandedCount: msg.blockExpandedCount,
+          externalImageCount: msg.externalImageCount,
+          dimensionBlockCount: msg.dimensionBlockCount,
+          viewportCount: msg.viewportCount,
           format: msg.format,
           version: msg.version,
           unitLabel: msg.unitLabel,
@@ -87,7 +93,7 @@ export async function importDwgOrDxfToPlan(
       buffer,
       fileName: file.name,
       wasmUrl,
-      maxEntities: 32000,
+      maxEntities: 600000,
     };
 
     worker.postMessage(req, [buffer]);
